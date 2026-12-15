@@ -84,7 +84,8 @@ struct CommandAction {
     }
 
     func matches(_ event: NSEvent) -> Bool {
-      let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+      // Caps lock and the keypad flag (keypad Enter) don't count.
+      let flags = event.modifierFlags.intersection(Panel.chordFlags)
       let key: Character
       switch self {
       case .enter: return false
@@ -179,6 +180,13 @@ extension ModeCommand {
 protocol Inline {
   /// nil when the query is not for this inline.
   func match(_ query: String) -> InlineResult?
+  /// Calls `changed` when `match` may now give another result for the same query, like
+  /// once currency rates arrive.
+  func observe(_ changed: @escaping () -> Void)
+}
+
+extension Inline {
+  func observe(_ changed: @escaping () -> Void) {}
 }
 
 struct InlineResult {

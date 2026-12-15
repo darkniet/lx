@@ -140,14 +140,18 @@ public final class ClipboardStore {
     var out: [(entry: ClipEntry, haystack: String)] = []
     try db.run(
       """
-      SELECT id, kind, CASE kind WHEN 'files' THEN text ELSE substr(text, 1, ?) END,
+      SELECT id, kind,
+        CASE kind WHEN 'files' THEN text ELSE substr(CAST(text AS BLOB), 1, ?) END,
         length(text), image, width, height, app, pinned, ts FROM clips
       ORDER BY pinned DESC, ts DESC
-      """, [.int(Int64(Self.previewLength))]
+      """, [.int(Int64(Self.previewLength * 4))]
     ) { row in
+      let kind = ClipEntry.Kind(rawValue: row.text(1) ?? "") ?? .text
+      let text = Self.decode(row.blob(2))
       let entry = ClipEntry(
-        id: row.int(0), kind: ClipEntry.Kind(rawValue: row.text(1) ?? "") ?? .text,
-        text: row.text(2) ?? "", length: Int(row.int(3)), imageFile: row.text(4),
+        id: row.int(0), kind: kind,
+        text: kind == .files ? text : String(text.prefix(Self.previewLength)),
+        length: Int(row.int(3)), imageFile: row.text(4),
         width: Int(row.int(5)), height: Int(row.int(6)), app: row.text(7),
         pinned: row.int(8) != 0, date: Date(timeIntervalSince1970: row.double(9)))
       out.append((entry, "\(entry.text) \(entry.app ?? "") \(entry.title)".lowercased()))
@@ -159,11 +163,24 @@ public final class ClipboardStore {
   /// The full plain text of an entry, or its first `maxLength` characters.
   public func text(id: Int64, maxLength: Int? = nil) throws -> String {
     var text = ""
-    try db.run(
-      "SELECT substr(text, 1, ?) FROM clips WHERE id = ?",
-      [.int(Int64(maxLength ?? Int(Int32.max))), .int(id)]
-    ) { row in text = row.text(0) ?? "" }
+    if let maxLength {
+      try db.run(
+        "SELECT substr(CAST(text AS BLOB), 1, ?) FROM clips WHERE id = ?",
+        [.int(Int64(maxLength) * 4), .int(id)]
+      ) { row in text = String(Self.decode(row.blob(0)).prefix(maxLength)) }
+    } else {
+      try db.run("SELECT text FROM clips WHERE id = ?", [.int(id)]) { row in
+        text = row.text(0) ?? ""
+      }
+    }
     return text
+  }
+
+  /// Text that SQL cut as UTF-8 bytes, since SQLite's text functions stop at a NUL. A code
+  /// point takes at most four bytes, so four bytes per character wanted is enough before
+  /// `prefix` cuts at characters.
+  private static func decode(_ bytes: Data?) -> String {
+    String(decoding: bytes ?? Data(), as: UTF8.self)
   }
 
   /// The rich payloads of an entry, for writing it back to the pasteboard.

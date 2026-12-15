@@ -34,15 +34,24 @@ enum ProcessRunner {
 }
 
 /// One process run; the lock guards against terminating it before it was launched.
+/// `Process` makes the child the leader of its own process group, so signals go to the
+/// group: whatever a script started goes with it.
 private final class Job: @unchecked Sendable {
   private let process = Process()
   private let lock = NSLock()
   private var launched = false
   private var cancelled = false
+  private var finished = false
 
   init(_ arguments: [String]) {
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
-    process.arguments = arguments
+    if let path = arguments.first, path.hasPrefix("/"), path.contains("=") {
+      // `env` would take a path like `a=b.sh` for a variable and run the next argument.
+      process.executableURL = URL(fileURLWithPath: path)
+      process.arguments = Array(arguments.dropFirst())
+    } else {
+      process.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+      process.arguments = arguments
+    }
     process.environment = ProcessRunner.environment
     process.currentDirectoryURL = FileManager.default.homeDirectoryForCurrentUser
     process.standardInput = FileHandle.nullDevice
@@ -52,7 +61,11 @@ private final class Job: @unchecked Sendable {
     lock.lock()
     defer { lock.unlock() }
     cancelled = true
-    if launched && process.isRunning { process.terminate() }
+    if launched && !finished { signal(SIGTERM) }
+  }
+
+  private func signal(_ sig: Int32) {
+    kill(-process.processIdentifier, sig)
   }
 
   func run(timeout: Double) -> ProcessRunner.Result {
@@ -60,6 +73,8 @@ private final class Job: @unchecked Sendable {
     let err = Pipe()
     process.standardOutput = out
     process.standardError = err
+    let exited = DispatchSemaphore(value: 0)
+    process.terminationHandler = { _ in exited.signal() }
     lock.lock()
     if cancelled {
       lock.unlock()
@@ -75,33 +90,69 @@ private final class Job: @unchecked Sendable {
     }
 
     // Both pipes are drained at once, so a chatty stderr cannot block the process.
-    let output = Output()
-    let group = DispatchGroup()
-    DispatchQueue.global().async(group: group) {
-      output.stdout = out.fileHandleForReading.readDataToEndOfFile()
-    }
-    DispatchQueue.global().async(group: group) {
-      output.stderr = err.fileHandleForReading.readDataToEndOfFile()
-    }
+    let stdout = Collector(out.fileHandleForReading)
+    let stderr = Collector(err.fileHandleForReading)
+
     var timedOut = false
-    if group.wait(timeout: .now() + timeout) == .timedOut {
+    if exited.wait(timeout: .now() + timeout) == .timedOut {
       timedOut = true
-      process.terminate()
-      if group.wait(timeout: .now() + 1) == .timedOut {
-        kill(process.processIdentifier, SIGKILL)
-        // A child that outlives it may still hold the pipes open; give up on the output.
-        process.waitUntilExit()
-        return .init(status: -1, stdout: "", stderr: "", timedOut: true)
+      signal(SIGTERM)
+      if exited.wait(timeout: .now() + 1) == .timedOut {
+        signal(SIGKILL)
+        exited.wait()
       }
     }
-    process.waitUntilExit()
+    lock.lock()
+    finished = true
+    lock.unlock()
+    // The rest of the output, unless something it left running holds the pipes open.
+    let rest = DispatchTime.now() + 0.5
     return .init(
-      status: process.terminationStatus, stdout: String(decoding: output.stdout, as: UTF8.self),
-      stderr: String(decoding: output.stderr, as: UTF8.self), timedOut: timedOut)
+      status: process.terminationStatus,
+      stdout: String(decoding: stdout.data(by: rest), as: UTF8.self),
+      stderr: String(decoding: stderr.data(by: rest), as: UTF8.self), timedOut: timedOut)
+  }
+}
+
+/// Reads a pipe in the background until end of file.
+private final class Collector: @unchecked Sendable {
+  private let handle: FileHandle
+  private let lock = NSLock()
+  private let ended = DispatchSemaphore(value: 0)
+  private var collected = Data()
+  private var done = false
+
+  init(_ handle: FileHandle) {
+    self.handle = handle
+    handle.readabilityHandler = { [weak self] handle in
+      let chunk = handle.availableData
+      self?.take(chunk)
+    }
   }
 
-  private final class Output: @unchecked Sendable {
-    var stdout = Data()
-    var stderr = Data()
+  private func take(_ chunk: Data) {
+    lock.lock()
+    defer { lock.unlock() }
+    guard !done else { return }
+    if chunk.isEmpty {
+      finish()
+      ended.signal()
+    } else {
+      collected.append(chunk)
+    }
+  }
+
+  private func finish() {
+    done = true
+    handle.readabilityHandler = nil
+  }
+
+  /// What was read by end of file, or by `deadline`, when reading stops.
+  func data(by deadline: DispatchTime) -> Data {
+    _ = ended.wait(timeout: deadline)
+    lock.lock()
+    defer { lock.unlock() }
+    if !done { finish() }
+    return collected
   }
 }

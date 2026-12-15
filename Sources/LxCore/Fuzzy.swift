@@ -19,6 +19,8 @@ public enum Fuzzy {
     let c = Array(candidate)
     let lower = Array(candidate.lowercased())
     guard !q.isEmpty else { return (0, []) }
+    // Too long to be a subsequence, like a long paste: no alignment to try.
+    guard q.count <= lower.count else { return nil }
     guard lower.count == c.count, c.count <= 256 else {
       return candidate.lowercased().contains(query.lowercased()) ? (1, []) : nil
     }
@@ -46,6 +48,8 @@ public enum Fuzzy {
         }
         if let top { next[j] = top + here }
       }
+      // This query character matched nowhere after the previous one.
+      if next.allSatisfy({ $0 == nil }) { return nil }
       best = next
     }
     guard

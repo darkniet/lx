@@ -74,11 +74,15 @@ final class LauncherController {
   private var message = false
   /// Bumped for each new pending task, so only the latest one clears the spinner.
   private var pendingID = 0
+  /// The query the mode's output on show is for; ↵ waits for the output of a newer one.
+  private var shownQuery: String?
 
   private var iconCache: [String: NSImage] = [:]
 
   /// A problem to show above the results, e.g. a broken config.
   var notice: String?
+  /// The config loaded, so `quicklinks` are the user's: until then their launch counts stay.
+  var configLoaded = false
   /// From the config's `[quicklinks]`.
   var quicklinks: [Command] = []
   /// From the config's `[aliases]`.
@@ -122,14 +126,23 @@ final class LauncherController {
     }
     apps = AppIndex.scan()
     setScripts(ScriptIndex.scan())
+    for inline in inlines {
+      inline.observe { [weak self] in
+        guard let self, self.panel.isVisible, self.mode == nil, !self.message, !self.waiting
+        else { return }
+        self.queryChanged(self.panel.query)
+      }
+    }
   }
 
   /// Drops launch counts of apps that were uninstalled and commands that are gone. Call it
   /// once quicklinks are set, or their counts go too.
   func forgetMissing() {
     let ids = Set(everyCommand.map { "cmd:\($0.id)" })
+    let loaded = configLoaded
     try? frecency.prune { key in
-      key.hasPrefix("cmd:") ? ids.contains(key) : FileManager.default.fileExists(atPath: key)
+      key.hasPrefix("cmd:")
+        ? !loaded || ids.contains(key) : FileManager.default.fileExists(atPath: key)
     }
   }
 
@@ -150,7 +163,10 @@ final class LauncherController {
         self.setScripts(freshScripts)
         self.forgetMissing()
         self.scores = (try? self.frecency.scores()) ?? [:]
-        if self.mode == nil { self.queryChanged(self.panel.query) }
+        // Not over a message or a `.wait`, which typing would drop.
+        if self.panel.isVisible, self.mode == nil, !self.message, !self.waiting {
+          self.queryChanged(self.panel.query)
+        }
       }
     }
   }
@@ -272,8 +288,20 @@ final class LauncherController {
     return commandWithArgument(target).map { .command($0, argument: $1) }
   }
 
+  /// Shows `text` in a toast at the bottom of the screen.
+  func showToast(_ text: String) {
+    toast.show(text)
+  }
+
   /// `perform`, but slow work runs without the panel, which opens only to show output.
   private func performHidden(_ action: Action) {
+    // Through `open`, so a mode's hotkey closes it when it is showing.
+    if case .enter(let command, let query) = action {
+      return open(command, query: query)
+    }
+    if case .replace(let command, let query) = action {
+      return open(command, query: query)
+    }
     if panel.isVisible {
       perform(action)
       return
@@ -282,7 +310,7 @@ final class LauncherController {
     case .wait(let work), .background(let work):
       Task { [weak self] in
         let next = await work()
-        self?.performHidden(next)
+        self?.finishHidden(next)
       }
     case .toast(let text, let after):
       performHidden(after)
@@ -297,6 +325,38 @@ final class LauncherController {
       break
     case .close, .copy, .copyObjects, .paste, .open, .reveal:
       perform(action)
+    }
+  }
+
+  /// Ends work that ran without the panel. If the panel was opened meanwhile, it is left
+  /// as it is, unless there is output to show.
+  private func finishHidden(_ action: Action) {
+    guard panel.isVisible else { return performHidden(action) }
+    switch action {
+    case .wait(let work), .background(let work):
+      Task { [weak self] in
+        let next = await work()
+        self?.finishHidden(next)
+      }
+    case .toast(let text, let after):
+      finishHidden(after)
+      toast.show(text)
+    case .copy(let text):
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.setString(text, forType: .string)
+    case .copyObjects(let objects), .paste(let objects):
+      guard !objects.isEmpty else { break }
+      NSPasteboard.general.clearContents()
+      NSPasteboard.general.writeObjects(objects)
+    case .show:
+      enterSearch()
+      perform(action)
+    case .enter(let command, let query), .replace(let command, let query):
+      open(command, query: query)
+    case .open, .reveal:
+      perform(action)
+    case .close, .stay, .refresh, .setQuery, .back:
+      break
     }
   }
 
@@ -344,10 +404,11 @@ final class LauncherController {
 
   /// Asks `command` for the output of `query` once typing pauses for `delay` seconds.
   /// `keep` leaves the selection on the same row, for refreshes; `restore` puts it on the
-  /// row with that id, else that index.
+  /// row with that id, else that index. `then` runs once the output shows.
   private func request(
     _ query: String, from command: ModeCommand, delay: Double = 0.12, keep: Bool = false,
-    present: Bool = false, restore: (row: Int, id: String)? = nil
+    present: Bool = false, restore: (row: Int, id: String)? = nil,
+    then: (@MainActor () -> Void)? = nil
   ) {
     startPending { [weak self] in
       if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
@@ -355,13 +416,16 @@ final class LauncherController {
       let output = await command.output(for: query)
       guard !Task.isCancelled, let self, self.mode === command else { return }
       self.show(output, keep: keep, restore: restore)
+      self.shownQuery = query
       if present { self.panel.present() }
+      then?()
     }
   }
 
   /// Runs `work` as the one pending task, with the spinner on until it ends.
   private func startPending(_ work: @escaping @MainActor () async -> Void) {
     pending?.cancel()
+    waiting = false
     pendingID += 1
     let id = pendingID
     panel.busy = true
@@ -374,6 +438,7 @@ final class LauncherController {
 
   private func cancelPending() {
     pending?.cancel()
+    waiting = false
     pendingID += 1
     panel.busy = false
   }
@@ -385,12 +450,13 @@ final class LauncherController {
     message = false
     detail = nil
     modeRows = []
+    shownQuery = nil
     switch output {
     case .none:
       panel.setRows([])
       panel.collapsed = true
     case .text, .styled:
-      panel.setRows([])
+      panel.setRows([], keepMenu: keep)
       panel.setLayout(.detail)
       panel.detailMeta.stringValue = ""
       if case .styled(let runs) = output {
@@ -410,7 +476,7 @@ final class LauncherController {
       let index = previousID.isEmpty ? nil : rows.firstIndex { $0.id == previousID }
       var visible = rows
       if !icons { for i in visible.indices { visible[i].icon = nil } }
-      panel.setRows(visible, select: index ?? previous)
+      panel.setRows(visible, select: index ?? previous, keepMenu: keep)
       panel.collapsed = false
     }
   }
@@ -509,13 +575,15 @@ final class LauncherController {
       panel.setLayout(.list)
       panel.setRows([])
       panel.collapsed = true
-      waiting = true
       startPending { [weak self] in
         let action = await work()
-        self?.waiting = false
-        guard !Task.isCancelled, let self, self.panel.isVisible else { return }
+        // Cancelled, it was superseded, and `waiting` may be a newer `.wait`'s.
+        guard !Task.isCancelled, let self else { return }
+        self.waiting = false
+        guard self.panel.isVisible else { return }
         self.perform(action)
       }
+      waiting = true
     case .toast(let text, let after):
       perform(after)
       toast.show(text)
@@ -678,6 +746,13 @@ final class LauncherController {
     // A message's rows aren't the mode's, so ↵ would act on what it already did.
     if message { return }
     if let mode {
+      // Typed faster than the output came: ↵ acts on the output of what is typed now.
+      guard shownQuery == panel.query else {
+        request(panel.query, from: mode, delay: 0, keep: true) { [weak self] in
+          self?.submit(self?.panel.selectedIndex ?? row)
+        }
+        return
+      }
       perform(mode.submit(panel.query, row: row))
       return
     }

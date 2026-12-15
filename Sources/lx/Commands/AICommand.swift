@@ -55,7 +55,10 @@ final class AICommand: ModeCommand {
       let result = await ProcessRunner.run([shell, "-l", "-c", "printenv DEEPSEEK_API_KEY"])
       guard let self else { return }
       self.checking = false
-      let key = result.stdout.trimmingCharacters(in: .whitespacesAndNewlines)
+      // The last line: a shell profile may print something of its own first.
+      let key =
+        result.stdout.split(whereSeparator: \.isNewline).last.map(String.init)?
+        .trimmingCharacters(in: .whitespaces) ?? ""
       guard result.status == 0, !key.isEmpty else { return }
       self.ai = AI(apiKey: key)
       self.onAvailable?()
@@ -166,12 +169,11 @@ final class AICommand: ModeCommand {
     pasteboard.availableType(from: [.png, .tiff]) != nil || imageFile(pasteboard) != nil
   }
 
-  /// Image data, or an image file copied in Finder.
+  /// An image file copied in Finder, or image data. The file first: Finder puts the
+  /// file's icon on the clipboard as image data too.
   private static func image(_ pasteboard: NSPasteboard) -> Data? {
-    if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
-      return data
-    }
-    return imageFile(pasteboard).flatMap { try? Data(contentsOf: $0) }
+    if let data = imageFile(pasteboard).flatMap({ try? Data(contentsOf: $0) }) { return data }
+    return pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
   }
 
   private static func imageFile(_ pasteboard: NSPasteboard) -> URL? {
@@ -225,7 +227,8 @@ final class AICommand: ModeCommand {
   }
 
   /// Keeps the turn for follow-ups: the whole exchange, or the question and whatever
-  /// answer came before it stopped.
+  /// answer came before it stopped, or the note why there is none, so a follow-up like
+  /// "try again" still has the question.
   private func finish(
     _ index: Int, _ generation: Int, asked: [ChatMessage], added: [ChatMessage], note: String
   ) {
@@ -237,6 +240,8 @@ final class AICommand: ModeCommand {
       history = asked + added
     } else if !answer.isEmpty {
       history = asked + [.assistant(answer)]
+    } else {
+      history = asked + [.assistant(note.isEmpty ? "(no answer)" : note)]
     }
     if !note.isEmpty { answer += answer.isEmpty ? note : "\n\n" + note }
     turns[index].answer = answer

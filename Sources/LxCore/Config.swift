@@ -29,9 +29,13 @@ public struct Config: Equatable, Sendable {
     return base.appendingPathComponent("lx/config.toml")
   }
 
-  /// Loads the file at `url`. A missing file yields the defaults.
+  /// Loads the file at `url`. A missing file yields the defaults; one that can't be read
+  /// throws, like one that doesn't parse.
   public static func load(from url: URL) throws -> Config {
-    guard let text = try? String(contentsOf: url, encoding: .utf8) else { return Config() }
+    guard FileManager.default.fileExists(atPath: url.path) else { return Config() }
+    guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+      throw ConfigError.unreadable(url.path)
+    }
     return try parse(text)
   }
 
@@ -43,8 +47,9 @@ public struct Config: Equatable, Sendable {
     var table: String?
     var seenTables: Set<String> = []
     var bound: [Hotkey: String] = [:]
-    for (index, raw) in text.components(separatedBy: .newlines).enumerated() {
-      let line = stripComment(raw).trimmingCharacters(in: .whitespaces)
+    // Split on "\n" alone, so a "\r\n" file counts lines as `ConfigFile` and editors do.
+    for (index, raw) in text.components(separatedBy: "\n").enumerated() {
+      let line = stripComment(raw).trimmingCharacters(in: .whitespacesAndNewlines)
       if line.isEmpty { continue }
       let lineNo = index + 1
       if line.hasPrefix("[") {
@@ -60,7 +65,7 @@ public struct Config: Equatable, Sendable {
         table = name
         continue
       }
-      guard let eq = line.firstIndex(of: "=") else {
+      guard let eq = assignment(in: line) else {
         throw ConfigError.syntax(line: lineNo, "expected key = value")
       }
       let key = line[..<eq].trimmingCharacters(in: .whitespaces)
@@ -146,6 +151,17 @@ public struct Config: Equatable, Sendable {
     return config
   }
 
+  /// The `=` of a `key = value` line: the first one outside quotes, so a quoted key can
+  /// hold one, like `"cmd+="`.
+  static func assignment(in line: String) -> String.Index? {
+    var quoted = false
+    for (i, ch) in zip(line.indices, line) {
+      if ch == "\"" { quoted.toggle() }
+      if ch == "=" && !quoted { return i }
+    }
+    return nil
+  }
+
   private static func string(_ value: String, _ key: String, _ line: Int) throws -> String {
     guard value.count >= 2, value.hasPrefix("\""), value.hasSuffix("\"") else {
       throw ConfigError.syntax(line: line, "\(key) must be a quoted string")
@@ -203,10 +219,13 @@ public struct Alias: Equatable, Sendable {
 
 public enum ConfigError: Error, Equatable, CustomStringConvertible {
   case syntax(line: Int, String)
+  /// The file exists but can't be read as UTF-8 text.
+  case unreadable(String)
 
   public var description: String {
     switch self {
     case .syntax(let line, let message): "config line \(line): \(message)"
+    case .unreadable(let path): "can't read \(path)"
     }
   }
 }

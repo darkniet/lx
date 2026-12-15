@@ -3,8 +3,8 @@ import LxCore
 
 /// `kill [name]`: running apps by name, as in the Force Quit window. ↵ quits the selection,
 /// ⌘↵ force quits it; either way its row goes at once and the list stays for the next one.
-/// `kill :port` (or a bare number) lists the processes listening on that TCP port instead;
-/// ↵ sends them SIGTERM, ⌘↵ SIGKILL.
+/// `kill :port` (or a bare number no app matches) lists the processes listening on that TCP
+/// port instead; ↵ sends them SIGTERM, ⌘↵ SIGKILL.
 final class KillCommand: ModeCommand {
   let id = "kill"
   let name = "kill"
@@ -16,6 +16,8 @@ final class KillCommand: ModeCommand {
   private var shown: [NSRunningApplication] = []
   /// The listeners behind the rows instead, when the query was a port.
   private var listeners: [Listener]?
+  /// When each listener started, so a pid reused since the listing is left alone.
+  private var started: [pid_t: UInt64] = [:]
   /// Apps asked to quit and when, hidden while they shut down. One that refuses, say with a
   /// dialog for unsaved changes, comes back after a few seconds.
   private var quitting: [pid_t: Date] = [:]
@@ -24,14 +26,21 @@ final class KillCommand: ModeCommand {
   func output(for query: String) async -> Output {
     let now = Date()
     quitting = quitting.filter { now.timeIntervalSince($0.value) < 5 }
-    if let port = Ports.port(in: query) { return await listening(on: port) }
-    listeners = nil
+    let port = Ports.port(in: query)
+    if let port, query.trimmingCharacters(in: .whitespaces).hasPrefix(":") {
+      return await listening(on: port)
+    }
     let own = ProcessInfo.processInfo.processIdentifier
     let running = NSWorkspace.shared.runningApplications.filter {
       $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != own
         && quitting[$0.processIdentifier] == nil
     }
-    shown = Ranker.rank(running, query: query, name: Self.appName) { _ in 0 }
+    let ranked = Ranker.rank(running, query: query, name: Self.appName) { _ in 0 }
+    // A bare number is a port only when no app matches it, like `3000` but not `1` for
+    // 1Password.
+    if let port, ranked.isEmpty { return await listening(on: port) }
+    listeners = nil
+    shown = ranked
     icons = icons.filter { pid in running.contains { $0.processIdentifier == pid.key } }
     guard !shown.isEmpty else { return .text(running.isEmpty ? "no apps running" : "no match") }
     return .rows(
@@ -72,8 +81,13 @@ final class KillCommand: ModeCommand {
 
   private func listening(on port: Int) async -> Output {
     let result = await ProcessRunner.run(Ports.lsofArguments(port: port), timeout: 5)
+    // Superseded by a newer query, whose rows these would replace.
+    guard !Task.isCancelled else { return .none }
     let found = Ports.parse(result.stdout).filter { quitting[$0.pid] == nil }
     listeners = found
+    started = Dictionary(
+      found.compactMap { l in Ports.startTime(of: l.pid).map { (l.pid, $0) } },
+      uniquingKeysWith: { a, _ in a })
     shown = []
     guard !found.isEmpty else { return .text("nothing listening on :\(port)") }
     return .rows(
@@ -90,6 +104,10 @@ final class KillCommand: ModeCommand {
     if let listeners {
       guard listeners.indices.contains(row) else { return .stay }
       let listener = listeners[row]
+      // Gone since the listing, maybe with its pid taken by another process.
+      guard let start = started[listener.pid], Ports.startTime(of: listener.pid) == start else {
+        return .refresh
+      }
       guard Darwin.kill(listener.pid, force ? SIGKILL : SIGTERM) == 0 else {
         return .show("can't kill \(listener.command): \(String(cString: strerror(errno)))")
       }

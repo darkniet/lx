@@ -11,7 +11,13 @@ final class ClipboardWatcher {
   ]
 
   private let pasteboard = NSPasteboard.general
-  private var lastChange = -1
+  /// Kept across launches, so what is still on the clipboard isn't recorded again, which
+  /// would bring back a clip deleted from history. It only counts up until logout.
+  private var lastChange =
+    UserDefaults.standard.object(forKey: "clipboardChangeCount") as? Int ?? -1
+  {
+    didSet { UserDefaults.standard.set(lastChange, forKey: "clipboardChangeCount") }
+  }
   private var timer: Timer?
   var onClip: ((NewClip) -> Void)?
   /// Where history images are stored. A history image put back on the pasteboard carries

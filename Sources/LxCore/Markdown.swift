@@ -141,12 +141,19 @@ public enum Markdown {
         if intent.contains(.strikethrough) { style.insert(.strike) }
       }
       let piece = String(parsed[run.range].characters)
-      if run.link == nil, !style.contains(.code) {
+      let link = run.link.flatMap(safeLink)
+      if link == nil, !style.contains(.code) {
         out.appendLinking(piece, style)
       } else {
-        out.append(piece, style, link: run.link)
+        out.append(piece, style, link: link)
       }
     }
+  }
+
+  /// Web and mail links only: the text may come from pages the model read, and a `file:`
+  /// or app link would open more than a page.
+  public static func safeLink(_ url: URL) -> URL? {
+    ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "") ? url : nil
   }
 
   private static func table(_ rows: [String], width: Int, into out: inout Output) {

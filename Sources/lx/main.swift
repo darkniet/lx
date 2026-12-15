@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var store: ClipboardStore!
   private var configURL = Config.defaultURL()
   private var configStamp: Date?
+  /// The last config that loaded, kept while the file is broken.
+  private var lastConfig: Config?
   private var configTimer: Timer?
   private var settings: SettingsCommand!
   private var initConfig: InitConfigCommand!
@@ -84,7 +86,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Timers outlast lx, so one started before a restart still counts down.
     Task { await timers.reload() }
     keepAwake.start()
-    let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkConfig() }
+    let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkConfig() }
+    }
     RunLoop.main.add(timer, forMode: .common)
     configTimer = timer
   }
@@ -102,13 +106,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       (try? FileManager.default.attributesOfItem(atPath: configURL.path))?[.modificationDate]
       as? Date
     var problems: [String] = []
+    // A broken file keeps the last config that loaded: falling back to the defaults would
+    // drop hotkeys and quicklinks, and trim clipboard history to the default size.
     let config: Config
+    let loaded: Bool
     do {
       config = try Config.load(from: configURL)
+      loaded = true
     } catch {
       problems.append(String(describing: error))
-      config = Config()
+      config = lastConfig ?? Config()
+      loaded = lastConfig != nil
     }
+    if loaded { lastConfig = config }
+    launcher.configLoaded = loaded
 
     launcher.icons = config.icons
     launcher.quicklinks = config.quicklinks.map(QuicklinkCommand.init)
@@ -117,8 +128,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     for alias in config.aliases where !launcher.canRun(alias.target, aliased: false) {
       problems.append("alias \(alias.keyword): no app or command named \(alias.target)")
     }
-    store.limit = config.historySize
-    try? store.trim()
+    if loaded {
+      store.limit = config.historySize
+      try? store.trim()
+    } else {
+      // No size known yet: keep every clip until the file is fixed.
+      store.limit = .max
+    }
 
     setLaunchAtLogin(config.launchAtLogin)
     guard !recording else { return }
@@ -157,11 +173,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
           problems.append("\(name) \(text) is already lx's \(other)")
         } else if !hotkeys.register(hotkey, action: action) {
           problems.append("\(name) \(text) is taken by another app")
+          // The problem row is in the panel, which this hotkey would open.
+          if name == "launcher_hotkey" {
+            launcher.showToast("lx: launcher_hotkey \(text) is taken by another app")
+          }
         } else {
           used[hotkey] = name
         }
       } catch {
         problems.append("\(name): \(error)")
+        if name == "launcher_hotkey" { launcher.showToast("lx: launcher_hotkey: \(error)") }
       }
     }
     var panelHotkeys: [Hotkey: String] = [:]

@@ -146,7 +146,8 @@ public struct ConfigFile: Equatable, Sendable {
   /// The unquoted key of a `key = value` line; nil for comments, blanks and headers.
   static func key(of line: String) -> String? {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
-    guard !trimmed.hasPrefix("#"), !trimmed.hasPrefix("["), let eq = trimmed.firstIndex(of: "=")
+    guard !trimmed.hasPrefix("#"), !trimmed.hasPrefix("["),
+      let eq = Config.assignment(in: trimmed)
     else { return nil }
     let key = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
     return key.count >= 2 && key.hasPrefix("\"") && key.hasSuffix("\"")
@@ -173,6 +174,7 @@ extension ConfigError {
   public var message: String {
     switch self {
     case .syntax(_, let message): message
+    case .unreadable: description
     }
   }
 }

@@ -24,13 +24,14 @@
 - `find [name]`: up to 50 Spotlight matches containing every word, home folder
   first. ↵ opens, ⌘R reveals in Finder, ⌘L copies the path.
 - `ai [question]`: streams an answer from DeepSeek (`deepseek-flash`), which may
-  search and read the web, as Markdown with math in Unicode; links are
-  clickable. Needs `DEEPSEEK_API_KEY` in your login shell; without it, `ai` is
-  hidden. ↵ follows up, `ai` alone shows the last conversation, `ai question`
-  starts a new one. ⌘N new conversation, ⌘. stop, ⌘↵ copy answer and close, ⌘T
-  cycle thinking (low, high, max). ⌘V with an image or image file on the
-  clipboard attaches it to the next question (shrunk to 2048 px), ⇧⌘⌫ drops
-  attached images; images pasted from clipboard history attach the same way.
+  search and read the web, as Markdown with math in Unicode; web and mail links
+  are clickable, others show as plain text. Needs `DEEPSEEK_API_KEY` in your
+  login shell; without it, `ai` is hidden. ↵ follows up, `ai` alone shows the
+  last conversation, `ai question` starts a new one. ⌘N new conversation, ⌘.
+  stop, ⌘↵ copy answer and close, ⌘T cycle thinking (low, high, max). ⌘V with an
+  image or image file on the clipboard attaches it to the next question (shrunk
+  to 2048 px), ⇧⌘⌫ drops attached images; images pasted from clipboard history
+  attach the same way.
 - `translate [from] <to>`: translates the text you type on-device with Apple
   Translation, as you type. Languages are codes (`de`, `pt-PT`); one is the
   target and the source is detected. With two, text already in the target goes
@@ -42,11 +43,13 @@
 - `emoji [name]`: emoji and symbols matched by word prefix, symbol or code point
   (`u+2192`); recent ones first. ↵ pastes, ⌘↵ copies, ⌘L copies the code point.
 - `kill [name]`: running apps; ↵ quits, ⌘↵ force quits. `kill :3000` lists
-  processes on that TCP port; ↵ SIGTERM, ⌘↵ SIGKILL.
+  processes on that TCP port, as does a bare `3000` when no app matches it; ↵
+  SIGTERM, ⌘↵ SIGKILL. A process that has quit since the list showed is left
+  alone.
 - `timer [duration] [label]`: e.g. `timer 10m tea` or `1h30m`; a bare number is
-  minutes. A time of day instead (`14:30`, `2pm`, `at 7:15am`) sets an alarm for
-  its next occurrence. Notifies when done, even if lx quit. The menu bar counts
-  down the soonest; `timer` alone lists them, ⌘⌫ cancels.
+  minutes, up to a year. A time of day instead (`14:30`, `2pm`, `at 7:15am`)
+  sets an alarm for its next occurrence. Notifies when done, even if lx quit.
+  The menu bar counts down the soonest; `timer` alone lists them, ⌘⌫ cancels.
 - `keep awake`: toggles `pmset disablesleep`, so the Mac stays awake even with
   the lid closed, until you toggle it off (it outlasts lx). A toast confirms;
   while on, a cup sits in the menu bar and its menu turns it off. Needs a
@@ -67,7 +70,9 @@ Pasting needs Accessibility permission; until granted, ↵ only copies.
 Each executable in `~/.config/lx/scripts` is a command named after the file
 without its extension. ↵ runs it with the typed text as `$1`; output shows in
 the panel, no output closes it, failure shows stderr. Runs via `/usr/bin/env`
-with Homebrew and `~/.local/bin` on `PATH`, killed after 10 seconds. Comments
+with Homebrew and `~/.local/bin` on `PATH`, killed after 10 seconds along with
+whatever it started. Once it exits, its output shows even if something it left
+running still holds it open. Comments
 (`#`, `//`, `--`) in the first ten lines can set:
 
 - `lx.name: <name>`: display name.
@@ -78,7 +83,8 @@ with Homebrew and `~/.local/bin` on `PATH`, killed after 10 seconds. Comments
 
 Stores text, rich text, images and files in `~/Library/Application Support/lx`.
 Skips concealed or transient entries (password managers), text over 1 MB and
-images over 20 MB.
+images over 20 MB. What is still on the clipboard when lx restarts isn't
+recorded again, so a deleted clip stays deleted.
 
 Pasting into the panel: a mode you type into, like `ai`, `define` or `find`,
 counts as the frontmost app. A mode opened over it by a `[hotkeys]` or
@@ -89,6 +95,12 @@ behind. Opened from the launcher's search, or over a mode with a heading
 
 ## Settings
 
+A config file that can't be read or parsed shows as the problem row and changes
+nothing: lx keeps the last config that loaded, and until one has, keeps every
+clip rather than trim history to the default size. A `launcher_hotkey` that is
+invalid or taken by another app also shows a toast, since the problem row is in
+the panel it would open.
+
 `lx settings` lists every option. ↵ toggles or edits with live validation, ⌘⌫
 resets or removes, ⌘O opens the file. Saving rewrites only that line and never
 writes an invalid file. For hotkeys, press the keys or type them.
@@ -97,7 +109,9 @@ Hotkeys combine `cmd`, `shift`, `opt`, `ctrl` with a letter, digit, `space`,
 `return`, `tab`, `f1`–`f12` or punctuation.
 
 - `[hotkeys]`: run what you'd type in the launcher, from anywhere. Apps open
-  without the panel, modes open it, scripts run in the background.
+  without the panel, modes open it (pressed again, closes it), scripts run in
+  the background. If you open the panel before background work ends, it stays
+  as it is unless the work has output to show.
 - `[panel_hotkeys]`: the same, only while the panel has focus. Can't share a key
   with `[hotkeys]`.
 - `[aliases]`: a word that stands for an app or command; trailing text is passed

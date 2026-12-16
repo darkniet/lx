@@ -360,15 +360,9 @@ final class SettingsCommand: ModeCommand {
       about: "The word you type before the query, like “gh” in “gh swift”. Next comes the URL."
     ) { [weak self] text in
       guard let self else { return [] }
-      let keyword = text.trimmingCharacters(in: .whitespaces)
-      if keyword.isEmpty { return [Self.note("type a keyword")] }
-      if keyword.contains(" ") { return [Self.note("a keyword is one word")] }
-      let config = try? ConfigFile.load(from: self.url).parse()
-      if keyword != old?.keyword,
-        config?.quicklinks.contains(where: { $0.keyword == keyword }) == true
-      {
-        return [Self.note("\(keyword) is already a quicklink")]
-      }
+      let checked = SettingsCheck.quicklinkKeyword(
+        text, in: self.config(), editing: old?.keyword)
+      guard case .success(let keyword) = checked else { return [Self.note(checked)] }
       let next = self.urlEditor(keyword: keyword, old: old)
       return [
         Choice(row: PanelRow(title: "next: the URL for \(keyword)", hint: "↵")) {
@@ -447,19 +441,8 @@ final class SettingsCommand: ModeCommand {
         + "stands for."
     ) { [weak self] text in
       guard let self else { return [] }
-      let keyword = text.trimmingCharacters(in: .whitespaces)
-      if keyword.isEmpty { return [Self.note("type a keyword")] }
-      if keyword.contains(" ") { return [Self.note("an alias is one word")] }
-      let config = try? ConfigFile.load(from: self.url).parse()
-      let lower = keyword.lowercased()
-      if lower != old?.keyword.lowercased(),
-        config?.aliases.contains(where: { $0.keyword.lowercased() == lower }) == true
-      {
-        return [Self.note("\(keyword) is already an alias")]
-      }
-      if config?.quicklinks.contains(where: { $0.keyword.lowercased() == lower }) == true {
-        return [Self.note("\(keyword) is already a quicklink")]
-      }
+      let checked = SettingsCheck.aliasKeyword(text, in: self.config(), editing: old?.keyword)
+      guard case .success(let keyword) = checked else { return [Self.note(checked)] }
       let next = self.aliasTargetEditor(keyword: keyword, old: old)
       return [
         Choice(row: PanelRow(title: "next: what \(keyword) stands for", hint: "↵")) {
@@ -513,28 +496,15 @@ final class SettingsCommand: ModeCommand {
   private func hotkeyChoices(
     _ text: String, except: String?, valid: (Hotkey) -> Choice
   ) -> [Choice] {
-    let value = text.trimmingCharacters(in: .whitespaces)
-    if value.isEmpty { return [Self.note("press the keys, or type them like opt+space")] }
-    guard let hotkey = try? Hotkey.parse(value) else {
-      return [Self.note("not a hotkey yet: \(value)")]
+    switch SettingsCheck.hotkey(text, in: config(), except: except) {
+    case .success(let hotkey): [valid(hotkey)]
+    case .failure(let problem): [Self.note(problem.message)]
     }
-    if let owner = owner(of: hotkey, except: except) {
-      return [Self.note("\(hotkey.symbols) is already \(owner)")]
-    }
-    return [valid(hotkey)]
   }
 
-  /// What in lx already uses `hotkey`, apart from the entry whose keys are `except`.
-  private func owner(of hotkey: Hotkey, except: String?) -> String? {
-    guard let config = try? ConfigFile.load(from: url).parse() else { return nil }
-    let skip = except.flatMap { try? Hotkey.parse($0) }
-    var owners = [(config.launcherHotkey, "the launcher hotkey")]
-    owners += config.hotkeys.map { ($0.keys, "the hotkey for \($0.target)") }
-    owners += config.panelHotkeys.map { ($0.keys, "the panel hotkey for \($0.target)") }
-    return owners.first { keys, _ in
-      let other = try? Hotkey.parse(keys)
-      return other == hotkey && other != skip
-    }?.1
+  /// The config as the file has it now; nil when it does not load.
+  private func config() -> Config? {
+    try? ConfigFile.load(from: url).parse()
   }
 
   // MARK: - Saving
@@ -547,13 +517,13 @@ final class SettingsCommand: ModeCommand {
   private func saveChoice(
     _ title: String, hint: String = "", edit: @escaping (inout ConfigFile) -> Void
   ) -> Choice {
+    let problem: String?
     do {
-      var file = try ConfigFile.load(from: url)
-      edit(&file)
-      _ = try file.parse()
+      problem = try ConfigFile.load(from: url).problem(after: edit)
     } catch {
-      return Self.note((error as? ConfigError)?.message ?? String(describing: error))
+      problem = (error as? ConfigError)?.message ?? String(describing: error)
     }
+    if let problem { return Self.note(problem) }
     return Choice(row: PanelRow(title: title, hint: hint.isEmpty ? "↵" : hint)) { [weak self] in
       self?.commit(edit).map(Action.show) ?? .back
     }
@@ -592,6 +562,11 @@ final class SettingsCommand: ModeCommand {
 
   private static func note(_ text: String) -> Choice {
     Choice(row: PanelRow(title: "! \(text)", dim: true), pick: nil)
+  }
+
+  private static func note<T>(_ failed: Result<T, SettingProblem>) -> Choice {
+    if case .failure(let problem) = failed { return note(problem.message) }
+    return note("")
   }
 
   private static func symbols(_ keys: String) -> String {

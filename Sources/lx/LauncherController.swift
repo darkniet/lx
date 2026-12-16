@@ -212,8 +212,8 @@ final class LauncherController {
 
   /// The apps and commands named like `query`, best first, as a hotkey could run them.
   func suggestions(_ query: String, limit: Int = 8) -> [PanelRow] {
-    rank(allItems, query).prefix(limit).map { item in
-      switch item {
+    search.suggestions(query).prefix(limit).map { item in
+      switch Self.item(item) {
       case .app(let app):
         PanelRow(
           title: app.name, hint: "app", icon: icon(app.path),
@@ -280,21 +280,8 @@ final class LauncherController {
     return Hotkey(keyCode: code, modifiers: mods)
   }
 
-  /// What an alias starting `target` stands for, else an app or command named exactly
-  /// `target` (commands first), else a command that takes the rest as its argument, like
-  /// `gh swift`.
   private func resolve(_ target: String, aliased: Bool = true) -> Item? {
-    if aliased, let expanded = Alias.expand(target, aliases),
-      let item = resolve(expanded, aliased: false)
-    {
-      return item
-    }
-    let lower = target.trimmingCharacters(in: .whitespaces).lowercased()
-    if let command = allCommands.first(where: { $0.name.lowercased() == lower }) {
-      return .command(command, argument: "")
-    }
-    if let app = apps.first(where: { $0.name.lowercased() == lower }) { return .app(app) }
-    return commandWithArgument(target).map { .command($0, argument: $1) }
+    search.resolve(target, aliased: aliased).map(Self.item)
   }
 
   /// `perform`, but slow work runs without the panel, which opens only to show output.
@@ -595,31 +582,10 @@ final class LauncherController {
     // Typing drops a pending `.wait` result and any text it showed.
     cancelPending()
     panel.setLayout(.list)
-    let lower = query.trimmingCharacters(in: .whitespaces).lowercased()
-    if lower.isEmpty {
-      items = []
-    } else if let alias = Alias.expand(query, aliases).flatMap({ resolve($0, aliased: false) }) {
-      // An alias puts what it stands for first, like Ghostty for `gh`.
-      items = [alias] + rank(allItems, query).filter { $0.key != alias.key }
-    } else if let (command, argument) = commandWithArgument(query) {
-      // Apps and commands named like the whole query, like Find My for `find my`, go first.
-      let named = allItems.filter { $0.name.lowercased().hasPrefix(query.lowercased()) }
-      items = rank(named, query) + [.command(command, argument: argument)]
-    } else {
-      items = rank(allItems, query)
-      let inline = inlines.lazy.compactMap { $0.match(query) }.first
-      // Other modes and the web only when nothing is named like the query: fuzzy hits
-      // like Contacts for `cats` don't count. A leading `=` is always a calculation, so a
-      // half-typed one like `=(1+2)*` gets no fallbacks either.
-      if let inline {
-        items.insert(.inline(inline), at: 0)
-      } else if !lower.hasPrefix("="),
-        !items.contains(where: { $0.name.lowercased().hasPrefix(lower) })
-      {
-        items += fallbacks(query, listed: items)
-        if let web = webSearch(query) { items.append(.inline(web)) }
-      }
-    }
+    let results = search.results(query) { inlines.lazy.compactMap { $0.match(query) }.first }
+    items = results.items.map(Self.item)
+    if let inline = results.inline { items.insert(.inline(inline), at: 0) }
+    if results.web, let web = webSearch(query) { items.append(.inline(web)) }
     var rows = items.map { item -> PanelRow in
       switch item {
       case .app(let app):
@@ -640,14 +606,26 @@ final class LauncherController {
     panel.collapsed = rows.isEmpty
   }
 
-  private var allItems: [Item] {
-    // The web search shows only as the last-row fallback, never as a search hit.
-    apps.map(Item.app)
-      + allCommands.filter { !($0 is WebSearchCommand) }.map { .command($0, argument: "") }
+  /// Apps and commands as `LauncherSearch` ranks and routes them.
+  private var search: LauncherSearch<any Command> {
+    LauncherSearch(
+      apps: apps,
+      commands: allCommands.map { command in
+        SearchCommand(
+          ref: command, id: command.id, name: command.name,
+          takesArgument: command.takesArgument,
+          fallback: (command as? ModeCommand)?.fallback ?? false,
+          // The web search shows only as the last-row fallback, never as a search hit.
+          listed: !(command is WebSearchCommand))
+      },
+      aliases: aliases, scores: scores)
   }
 
-  private func rank(_ items: [Item], _ query: String) -> [Item] {
-    Ranker.rank(items, query: query, name: \.name) { [scores] in scores[$0.key] ?? 0 }
+  private static func item(_ found: SearchItem<any Command>) -> Item {
+    switch found {
+    case .app(let app): .app(app)
+    case .command(let command, let argument): .command(command.ref, argument: argument)
+    }
   }
 
   /// ↑ on an empty query starts walking past queries, on `=` past calculations only;
@@ -668,26 +646,6 @@ final class LauncherController {
       queryChanged(query)
     }
     return true
-  }
-
-  /// `define word` → the define command and "word". The longest matching name wins.
-  private func commandWithArgument(_ query: String) -> (Command, String)? {
-    let lower = query.lowercased()
-    let command = allCommands.filter {
-      $0.takesArgument && lower.hasPrefix($0.name.lowercased() + " ")
-    }.max { $0.name.count < $1.name.count }
-    guard let command else { return nil }
-    let argument = query.dropFirst(command.name.count + 1)
-    return (command, argument.trimmingCharacters(in: .whitespaces))
-  }
-
-  /// `define query`, `find query` …: every fallback mode not already listed, run on the query.
-  private func fallbacks(_ query: String, listed: [Item]) -> [Item] {
-    let text = query.trimmingCharacters(in: .whitespaces)
-    let shown = Set(listed.map(\.key))
-    return allCommands.compactMap { $0 as? ModeCommand }
-      .filter { $0.fallback && !shown.contains("cmd:\($0.id)") }
-      .map { .command($0, argument: text) }
   }
 
   /// The last row, "search the web for …", unless `search_url` is empty.

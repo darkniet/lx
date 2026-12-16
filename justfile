@@ -11,7 +11,9 @@ install: build
     cp "$(swift build -c release --show-bin-path)/lx" {{app}}/Contents/MacOS/lx
     cp Info.plist {{app}}/Contents/Info.plist
     mkdir -p {{app}}/Contents/Resources
-    xcrun actool assets/AppIcon.icon --compile {{app}}/Contents/Resources \
+    # actool ships only with Xcode, not with the Command Line Tools.
+    DEVELOPER_DIR="$(xcrun --find actool >/dev/null 2>&1 && xcode-select -p || echo /Applications/Xcode.app/Contents/Developer)" \
+        xcrun actool assets/AppIcon.icon --compile {{app}}/Contents/Resources \
         --platform macosx --minimum-deployment-target 26.0 --app-icon AppIcon \
         --output-partial-info-plist /dev/null >/dev/null
     codesign --force --sign - {{app}}

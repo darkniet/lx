@@ -27,14 +27,13 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
 {
   enum Layout { case list, listAndDetail, detail }
 
-  static let font = mono(15)
-  static let queryFont = mono(19)
-  static let metaFont = mono(12.5)
+  static let font = mono(13.5)
+  static let queryFont = mono(17.1)
+  static let metaFont = mono(11.25)
 
-  /// Iosevka Term, or the system monospace font when it is not installed.
+  /// The system monospace font (SF Mono).
   static func mono(_ size: CGFloat) -> NSFont {
-    NSFont(name: "Iosevka-Term", size: size)
-      ?? .monospacedSystemFont(ofSize: size * 0.9, weight: .regular)
+    .monospacedSystemFont(ofSize: size, weight: .regular)
   }
 
   var onQuery: ((String) -> Void)?

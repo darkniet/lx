@@ -5,7 +5,7 @@ scripts, dig through clipboard history, look up or translate words, grab emoji,
 copy text off the screen, or ask an AI that can search the web.
 
 It stays out of sight: no Dock icon, no menu bar icon unless a timer runs or it
-keeps the Mac awake, just a text-only panel in Iosevka Term.
+keeps the Mac awake, just a text-only panel in SF Mono.
 
 ## Install
 

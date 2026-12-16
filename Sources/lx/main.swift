@@ -110,6 +110,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     launcher.icons = config.icons
+    if !launcher.panel.setFont(config.font) {
+      problems.append("font \(config.font) is not installed")
+    }
     launcher.quicklinks = config.quicklinks.map(QuicklinkCommand.init)
     launcher.searchURL = config.searchURL
     launcher.aliases = config.aliases

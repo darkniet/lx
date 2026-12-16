@@ -21,7 +21,7 @@ signed) and starts it. To use ⌘Space, turn off Spotlight's shortcut in System
 Settings → Keyboard → Keyboard Shortcuts → Spotlight. macOS asks for
 Accessibility the first time lx pastes, and Screen Recording for `ocr`. The
 panel uses [Iosevka Term](https://typeof.net/Iosevka/) if installed, else the
-system monospace font.
+system monospace font; set `font` to use another.
 
 To cut a release, run `just release 0.2.0` on a clean tree. It runs
 `just check`, sets the version in `Info.plist`, bumps the build number, commits
@@ -68,6 +68,7 @@ hand. Problems show as the first launcher row.
 | `clipboard_history` | `false`       | save the last 500 unpinned clips locally    |
 | `launch_at_login`   | `true`        | start lx when you log in                    |
 | `icons`             | `true`        | show app icons in the launcher              |
+| `font`              | Iosevka Term  | font family for all text, like `"Menlo"`    |
 | `search_url`        | DuckDuckGo    | URL for "search the web", `""` turns it off |
 | `[quicklinks]`      | none          | `keyword = "url"` entries, see Examples     |
 | `[hotkeys]`         | none          | `"hotkey" = "app or command"` entries       |

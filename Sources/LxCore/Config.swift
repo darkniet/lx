@@ -6,6 +6,8 @@ public struct Config: Equatable, Sendable {
   public var clipboardHistory = false
   public var launchAtLogin = true
   public var icons = true
+  /// The panel's font, a family like `JetBrains Mono` or a face name; empty for the default.
+  public var font = ""
   /// Where "search the web" goes, with `{query}`; empty turns the row off.
   public var searchURL = "https://duckduckgo.com/?q={query}"
   /// The `[quicklinks]` table, in file order.
@@ -134,6 +136,7 @@ public struct Config: Equatable, Sendable {
         }
       case "launch_at_login": config.launchAtLogin = try bool(value, key, lineNo)
       case "icons": config.icons = try bool(value, key, lineNo)
+      case "font": config.font = try string(value, key, lineNo).trimmingCharacters(in: .whitespaces)
       case "search_url":
         let url = try string(value, key, lineNo)
         guard url.isEmpty || Quicklink.expand(url, query: "") != nil else {

@@ -24,7 +24,10 @@ import Testing
       clipboard_history = true
       launch_at_login = false
       icons = false
+      font = " JetBrains Mono "
       """)
+    #expect(config.font == "JetBrains Mono")
+    #expect(Config().font == "")
     #expect(config.launcherHotkey == "opt+space")
     #expect(config.clipboardHistory)
     #expect(config.launchAtLogin == false)
@@ -38,6 +41,7 @@ import Testing
     #expect(throws: ConfigError.self) { try Config.parse("history_size = 0") }
     #expect(throws: ConfigError.self) { try Config.parse("launcher_hotkey = cmd+space") }
     #expect(throws: ConfigError.self) { try Config.parse("just words") }
+    #expect(throws: ConfigError.self) { try Config.parse("font = Menlo") }
   }
 
   @Test func parsesQuicklinksAndSearchURL() throws {

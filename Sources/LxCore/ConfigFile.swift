@@ -26,6 +26,7 @@ public struct ConfigFile: Equatable, Sendable {
     # clipboard_history = false
     # launch_at_login = true
     # icons = true
+    # font = "Iosevka Term"
     # search_url = "https://duckduckgo.com/?q={query}"
 
     [quicklinks]

@@ -105,6 +105,12 @@ behind. Opened from the launcher's search, or over a mode with a heading
 resets or removes, ⌘O opens the file. Saving rewrites only that line and never
 writes an invalid file. For hotkeys, press the keys or type them.
 
+`font` sets the font for all of lx's text, a family like `Menlo` or a face name.
+Fonts other than Iosevka are drawn 10% smaller so about as many characters fit.
+A font that is not installed shows as a problem row and the default stays. Its
+editor in settings lists the installed monospace families, fuzzy matched. Text
+already on screen in the preview keeps its old font until shown again.
+
 Hotkeys combine `cmd`, `shift`, `opt`, `ctrl` with a letter, digit, `space`,
 `return`, `tab`, `f1`–`f12` or punctuation.
 

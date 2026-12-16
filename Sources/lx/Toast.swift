@@ -38,6 +38,7 @@ final class Toast {
 
   func show(_ text: String) {
     count += 1
+    label.font = Panel.font
     let toast = count
     label.stringValue = text
     label.sizeToFit()

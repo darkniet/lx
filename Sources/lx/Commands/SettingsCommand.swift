@@ -316,6 +316,40 @@ final class SettingsCommand: ModeCommand {
           ) { $0.set(setting.key, .string(value)) }
         ]
       }
+    case .font:
+      let families = Self.monospaceFamilies()
+      return SettingEditor(
+        prompt: "settings › \(setting.title) ›", placeholder: "a monospace font",
+        about: setting.about
+      ) { [weak self] text in
+        guard let self else { return [] }
+        let query = text.trimmingCharacters(in: .whitespaces)
+        var choices: [Choice] = []
+        if query.isEmpty {
+          choices.append(self.saveChoice("use the default") { $0.set(setting.key, nil) })
+        }
+        let matched = families.compactMap { family in
+          Fuzzy.score(query, family).map { (family, $0) }
+        }
+        for (family, _) in query.isEmpty ? matched : matched.sorted(by: { $0.1 > $1.1 }) {
+          let row = PanelRow(
+            title: family, hint: family == config.font ? "current" : "↵",
+            matches: Fuzzy.positions(query, family))
+          choices.append(
+            Choice(row: row) { [weak self] in
+              self?.commit { $0.set(setting.key, .string(family)) }.map(Action.show) ?? .back
+            })
+        }
+        return choices.isEmpty ? [Self.note("no monospace font matches “\(query)”")] : choices
+      }
+    }
+  }
+
+  /// Installed monospace font families, for the font editor.
+  private static func monospaceFamilies() -> [String] {
+    NSFontManager.shared.availableFontFamilies.filter {
+      NSFontManager.shared.font(withFamily: $0, traits: [], weight: 5, size: 12)?.isFixedPitch
+        == true
     }
   }
 
@@ -571,6 +605,7 @@ private struct Setting {
     case hotkey(KeyPath<Config, String>)
     case toggle(KeyPath<Config, Bool>)
     case url(KeyPath<Config, String>)
+    case font(KeyPath<Config, String>)
   }
 
   let key: String
@@ -581,7 +616,7 @@ private struct Setting {
   /// The value as the config file has it, to start an edit from.
   func raw(_ config: Config) -> String {
     switch kind {
-    case .hotkey(let p), .url(let p): config[keyPath: p]
+    case .hotkey(let p), .url(let p), .font(let p): config[keyPath: p]
     case .toggle(let p): String(config[keyPath: p])
     }
   }
@@ -594,6 +629,7 @@ private struct Setting {
     case .url(let p):
       config[keyPath: p].isEmpty
         ? "off" : Quicklink.expand(config[keyPath: p], query: "")?.host() ?? config[keyPath: p]
+    case .font(let p): config[keyPath: p].isEmpty ? "default" : config[keyPath: p]
     }
   }
 
@@ -604,6 +640,10 @@ private struct Setting {
     Setting(
       key: "icons", title: "show icons", kind: .toggle(\.icons),
       about: "Shows app and command icons in front of each row."),
+    Setting(
+      key: "font", title: "font", kind: .font(\.font),
+      about: "The font for all of lx's text. The default is Iosevka Term, or the system "
+        + "monospace font when it is not installed."),
     Setting(
       key: "launch_at_login", title: "launch at login", kind: .toggle(\.launchAtLogin),
       about: "Starts lx when you log in."),

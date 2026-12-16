@@ -140,6 +140,8 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
   private var menuActions: [PanelAction] = []
   private var menuShown: [PanelAction] = []
   private var menuOpen: Bool { !menuBox.isHidden }
+  /// `setRows` is refreshing the rows under an open ⌘K menu, which stays open.
+  private var keepingMenu = false
 
   private var rows: [PanelRow] = []
   private var layoutMode = Layout.list
@@ -322,9 +324,13 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
     fit()
   }
 
-  /// Replaces the rows and selects `select` (clamped). Closes the ⌘K menu.
-  func setRows(_ rows: [PanelRow], select: Int = 0) {
-    closeMenu()
+  /// Replaces the rows and selects `select` (clamped). Closes the ⌘K menu, unless
+  /// `keepMenu`, for a refresh: then the menu stays and takes the selected row's actions.
+  func setRows(_ rows: [PanelRow], select: Int = 0, keepMenu: Bool = false) {
+    let keep = keepMenu && menuOpen
+    if !keep { closeMenu() }
+    keepingMenu = keep
+    defer { keepingMenu = false }
     self.rows = rows
     rowsHaveIcons = rows.contains { $0.icon != nil }
     table.reloadData()
@@ -337,6 +343,7 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
       table.deselectAll(nil)
     }
     onSelect?(index)
+    if keep { reloadMenu() }
   }
 
   /// Shows `text` from the top, or with `follow` where it was scrolled to, staying at the
@@ -682,7 +689,7 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
   // MARK: - Keyboard
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {
-    let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    let mods = event.modifierFlags.intersection(Self.chordFlags)
     if mods == .command, event.keyCode == 0x28 {  // k
       if menuOpen { closeMenu() } else { openMenu() }
       return true
@@ -702,7 +709,7 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
   /// Esc from anywhere else, like the selectable detail text after a click. The query
   /// fields handle it themselves, so an input method can still cancel its composition.
   override func sendEvent(_ event: NSEvent) {
-    let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+    let mods = event.modifierFlags.intersection(Self.chordFlags)
     if event.type == .flagsChanged { modifiersChanged(event.modifierFlags) }
     if event.type == .keyDown, mods.contains(.command) {
       chordUsed = true
@@ -792,8 +799,10 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
   }
 
   func textView(_ textView: NSTextView, clickedOnLink link: Any, at charIndex: Int) -> Bool {
-    let url = (link as? URL) ?? (link as? String).flatMap(URL.init(string:))
-    guard let url, let onLink else { return false }
+    let url = ((link as? URL) ?? (link as? String).flatMap(URL.init(string:)))
+      .flatMap(Markdown.safeLink)
+    // Handled, so the text view doesn't open a link of another kind itself.
+    guard let url, let onLink else { return true }
     onLink(url)
     return true
   }
@@ -805,7 +814,7 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
   // MARK: - Row shortcuts
 
   /// Modifiers that make a chord; caps lock and the keypad flag don't count.
-  private static let chordFlags: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
+  nonisolated static let chordFlags: NSEvent.ModifierFlags = [.command, .shift, .option, .control]
 
   /// The digit-row keys by key code, for layouts like AZERTY whose top row isn't digits.
   private static let digitKeys: [UInt16: Int] = [
@@ -916,6 +925,24 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
       location: (field.stringValue as NSString).length, length: 0)
   }
 
+  /// The selected row's actions again, after a refresh, keeping the filter and, if it is
+  /// still there, the selected action.
+  private func reloadMenu() {
+    let actions = onActions?(selectedIndex) ?? []
+    guard !actions.isEmpty else { return closeMenu() }
+    let selected =
+      menuShown.indices.contains(menuTable.selectedRow)
+      ? menuShown[menuTable.selectedRow].title : nil
+    menuActions = actions
+    layoutMenu()
+    filterMenu()
+    if let selected, let index = menuShown.firstIndex(where: { $0.title == selected }) {
+      menuTable.selectRowIndexes([index], byExtendingSelection: false)
+      menuTable.scrollRowToVisible(index)
+    }
+    fit()
+  }
+
   private func filterMenu() {
     menuShown = menuActions.filter { Fuzzy.score(menuField.stringValue, $0.title) != nil }
     menuTable.reloadData()
@@ -984,7 +1011,7 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
   func tableViewSelectionDidChange(_ notification: Notification) {
     guard notification.object as? NSTableView === table else { return }
     // A click on another row leaves the menu's item behind.
-    closeMenu()
+    if !keepingMenu { closeMenu() }
     onSelect?(selectedIndex)
   }
 }

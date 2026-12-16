@@ -11,6 +11,7 @@ final class CurrencyInline: Inline {
   private var rates: CurrencyConverter.Rates?
   private var nextFetch = Date.distantPast
   private var fetching = false
+  private var changed: ((Inline) -> Void)?
 
   init() {
     if let cache, let text = try? String(contentsOf: cache, encoding: .utf8) {
@@ -20,6 +21,10 @@ final class CurrencyInline: Inline {
       if rates != nil, let modified { nextFetch = modified + Self.maxAge }
     }
     fetchIfStale()
+  }
+
+  func observe(_ changed: @escaping (Inline) -> Void) {
+    self.changed = changed
   }
 
   func match(_ query: String) -> InlineResult? {
@@ -44,8 +49,13 @@ final class CurrencyInline: Inline {
   private func fetchIfStale() {
     guard !fetching, Date() >= nextFetch else { return }
     fetching = true
+    let hadRates = rates != nil
     Task {
-      defer { fetching = false }
+      defer {
+        fetching = false
+        // The row said "fetching": now the amount, or that fetching failed.
+        if !hadRates { changed?(self) }
+      }
       do {
         let (data, response) = try await URLSession.shared.data(from: CurrencyConverter.source)
         guard (response as? HTTPURLResponse)?.statusCode == 200,

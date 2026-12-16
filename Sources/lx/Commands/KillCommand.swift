@@ -15,7 +15,7 @@ final class KillCommand: ModeCommand {
   /// The apps behind the rows last returned by `output`.
   private var shown: [NSRunningApplication] = []
   /// The listeners behind the rows instead, when the query was a port.
-  private var listeners: [Listener]?
+  private var listeners: [(listener: Listener, started: UInt64?)]?
   /// Apps asked to quit and when, hidden while they shut down. One that refuses, say with a
   /// dialog for unsaved changes, comes back after a few seconds.
   private var quitting: [pid_t: Date] = [:]
@@ -72,8 +72,10 @@ final class KillCommand: ModeCommand {
 
   private func listening(on port: Int) async -> Output {
     let result = await ProcessRunner.run(Ports.lsofArguments(port: port), timeout: 5)
+    // Superseded by a newer query, whose rows these would replace.
+    guard !Task.isCancelled else { return .none }
     let found = Ports.parse(result.stdout).filter { quitting[$0.pid] == nil }
-    listeners = found
+    listeners = found.map { ($0, Ports.startTime(of: $0.pid)) }
     shown = []
     guard !found.isEmpty else { return .text("nothing listening on :\(port)") }
     return .rows(
@@ -89,7 +91,10 @@ final class KillCommand: ModeCommand {
   private func stop(_ row: Int, force: Bool) -> Action {
     if let listeners {
       guard listeners.indices.contains(row) else { return .stay }
-      let listener = listeners[row]
+      let (listener, started) = listeners[row]
+      guard let started else { return .show("can't verify \(listener.command)'s start time") }
+      // Gone since the listing, maybe with its pid taken by another process.
+      guard Ports.startTime(of: listener.pid) == started else { return .refresh }
       guard Darwin.kill(listener.pid, force ? SIGKILL : SIGTERM) == 0 else {
         return .show("can't kill \(listener.command): \(String(cString: strerror(errno)))")
       }

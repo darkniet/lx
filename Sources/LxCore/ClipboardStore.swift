@@ -111,7 +111,7 @@ public final class ClipboardStore {
       """
       INSERT INTO clips (hash, kind, text, rtf, html, image, width, height, app, ts)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(hash) DO UPDATE SET kind = excluded.kind, rtf = excluded.rtf,
+      ON CONFLICT(hash) DO UPDATE SET kind = excluded.kind, text = excluded.text, rtf = excluded.rtf,
         html = excluded.html, app = excluded.app, ts = excluded.ts
       """,
       [
@@ -139,16 +139,23 @@ public final class ClipboardStore {
   private func entries() throws -> [(entry: ClipEntry, haystack: String)] {
     if let cache { return cache }
     var out: [(entry: ClipEntry, haystack: String)] = []
+    // SQLite's substr and length stop at NUL. Only those clips need the full text in Swift.
     try db.run(
       """
-      SELECT id, kind, CASE kind WHEN 'files' THEN text ELSE substr(text, 1, ?) END,
+      SELECT id, kind,
+        CASE WHEN kind = 'files' OR instr(CAST(text AS BLOB), x'00') THEN text
+          ELSE substr(text, 1, ?) END,
         length(text), image, width, height, app, pinned, ts FROM clips
       ORDER BY pinned DESC, ts DESC
       """, [.int(Int64(Self.previewLength))]
     ) { row in
+      let kind = ClipEntry.Kind(rawValue: row.text(1) ?? "") ?? .text
+      let text = row.text(2) ?? ""
+      let length = text.utf8.contains(0) ? text.count : Int(row.int(3))
       let entry = ClipEntry(
-        id: row.int(0), kind: ClipEntry.Kind(rawValue: row.text(1) ?? "") ?? .text,
-        text: row.text(2) ?? "", length: Int(row.int(3)), imageFile: row.text(4),
+        id: row.int(0), kind: kind,
+        text: kind == .files ? text : String(text.prefix(Self.previewLength)),
+        length: length, imageFile: row.text(4),
         width: Int(row.int(5)), height: Int(row.int(6)), app: row.text(7),
         pinned: row.int(8) != 0, date: Date(timeIntervalSince1970: row.double(9)))
       out.append((entry, "\(entry.text) \(entry.app ?? "") \(entry.title)".lowercased()))
@@ -160,11 +167,10 @@ public final class ClipboardStore {
   /// The full plain text of an entry, or its first `maxLength` characters.
   public func text(id: Int64, maxLength: Int? = nil) throws -> String {
     var text = ""
-    try db.run(
-      "SELECT substr(text, 1, ?) FROM clips WHERE id = ?",
-      [.int(Int64(maxLength ?? Int(Int32.max))), .int(id)]
-    ) { row in text = row.text(0) ?? "" }
-    return text
+    try db.run("SELECT text FROM clips WHERE id = ?", [.int(id)]) { row in
+      text = row.text(0) ?? ""
+    }
+    return maxLength.map { String(text.prefix(max(0, $0))) } ?? text
   }
 
   /// The rich payloads of an entry, for writing it back to the pasteboard.

@@ -201,6 +201,8 @@ private final class Events: @unchecked Sendable {
     #expect(cut.contains(" of 100 lines elided]"))
     #expect(cut.count < 200)
     #expect(AI.truncate("short", budget: 100) == "short")
+    let line = AI.truncate(String(repeating: "x", count: 300), budget: 100)
+    #expect(line.contains("[200 of 300 characters elided]"))
   }
 }
 

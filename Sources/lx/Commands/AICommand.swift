@@ -166,12 +166,11 @@ final class AICommand: ModeCommand {
     pasteboard.availableType(from: [.png, .tiff]) != nil || imageFile(pasteboard) != nil
   }
 
-  /// Image data, or an image file copied in Finder.
+  /// An image file copied in Finder, or image data. The file first: Finder puts the
+  /// file's icon on the clipboard as image data too.
   private static func image(_ pasteboard: NSPasteboard) -> Data? {
-    if let data = pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff) {
-      return data
-    }
-    return imageFile(pasteboard).flatMap { try? Data(contentsOf: $0) }
+    if let data = imageFile(pasteboard).flatMap({ try? Data(contentsOf: $0) }) { return data }
+    return pasteboard.data(forType: .png) ?? pasteboard.data(forType: .tiff)
   }
 
   private static func imageFile(_ pasteboard: NSPasteboard) -> URL? {

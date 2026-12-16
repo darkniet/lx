@@ -25,6 +25,15 @@ public enum Ports {
     return port
   }
 
+  /// When the process `pid` started, in microseconds, to tell it from a later process that
+  /// got the same pid; nil when there is none.
+  public static func startTime(of pid: Int32) -> UInt64? {
+    var info = proc_bsdinfo()
+    let size = Int32(MemoryLayout<proc_bsdinfo>.size)
+    guard proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, size) == size else { return nil }
+    return info.pbi_start_tvsec * 1_000_000 + info.pbi_start_tvusec
+  }
+
   /// The arguments for `lsof` to list the listeners on `port` in its field format.
   public static func lsofArguments(port: Int) -> [String] {
     ["lsof", "-nP", "-iTCP:\(port)", "-sTCP:LISTEN", "-F", "pcn"]

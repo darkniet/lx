@@ -180,8 +180,9 @@ public enum UnitConverter {
     func add(_ unit: Unit, _ names: [String]) {
       for name in names {
         units[name] = units[name] ?? unit
-        // Long names (not symbols) also take a plural: miles, inches, light years.
-        if name.count > 3, name.allSatisfy({ $0.isLetter || $0 == " " }) {
+        // Names (not one- or two-letter symbols) also take a plural: miles, inches, light
+        // years, days, cups.
+        if name.count >= 3, name.allSatisfy({ $0.isLetter || $0 == " " }) {
           let plural = name.hasSuffix("ch") ? name + "es" : name + "s"
           units[plural] = units[plural] ?? unit
         }

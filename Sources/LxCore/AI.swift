@@ -408,7 +408,12 @@ public struct AI: Sendable {
     }
     let total = lines(text[...]) - (text.hasSuffix("\n") ? 1 : 0)
     let kept = lines(head) - 1 + lines(tail) - (tail.hasSuffix("\n") ? 1 : 0)
-    return "\(head)\n[\(total - kept) of \(total) lines elided]\n\n\(tail)"
+    // Within one long line, like minified JSON, no whole line is left out: count characters.
+    let elided =
+      total - kept > 0
+      ? "\(total - kept) of \(total) lines"
+      : "\(text.count - head.count - tail.count) of \(text.count) characters"
+    return "\(head)\n[\(elided) elided]\n\n\(tail)"
   }
 
   // MARK: - Prompt

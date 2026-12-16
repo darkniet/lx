@@ -68,6 +68,8 @@ final class LauncherController {
   private var detail: ((Int) -> Detail)?
   /// The mode's pending `output`, cancelled by the next edit.
   private var pending: Task<Void, Never>?
+  /// Enter pressed before the mode finished producing rows for the current query.
+  private var submitWhenReady = false
   /// A `.wait` is running; a refresh would cancel it.
   private var waiting = false
   /// A `.show` text is up; a refresh would replace it before it was read.
@@ -78,7 +80,11 @@ final class LauncherController {
   private var iconCache: [String: NSImage] = [:]
 
   /// A problem to show above the results, e.g. a broken config.
-  var notice: String?
+  var notice: String? {
+    didSet { if notice != oldValue { refreshSearch() } }
+  }
+  /// Until the first successful load, missing quicklinks may just be unreadable.
+  var configLoaded = false
   /// From the config's `[quicklinks]`.
   var quicklinks: [Command] = []
   /// From the config's `[aliases]`.
@@ -116,17 +122,32 @@ final class LauncherController {
     panel.onHotkey = { [weak self] in self?.panelHotkey($0) ?? false }
     // A hidden recorder would keep the hotkeys paused, so closing leaves it.
     panel.onDismiss = { [weak self] in
-      guard let self, self.recording else { return }
+      guard let self else { return }
+      self.submitWhenReady = false
+      guard self.recording else { return }
       self.parents = []
       self.mode = nil
     }
     apps = AppIndex.scan()
     setScripts(ScriptIndex.scan())
+    for inline in inlines {
+      inline.observe { [weak self] source in
+        guard let self, case .inline? = self.items.first, source.match(self.panel.query) != nil
+        else { return }
+        self.refreshSearch()
+      }
+    }
+  }
+
+  private func refreshSearch() {
+    guard panel.isVisible, mode == nil, !message, !waiting else { return }
+    queryChanged(panel.query)
   }
 
   /// Drops launch counts of apps that were uninstalled and commands that are gone. Call it
   /// once quicklinks are set, or their counts go too.
   func forgetMissing() {
+    guard configLoaded else { return }
     let ids = Set(everyCommand.map { "cmd:\($0.id)" })
     try? frecency.prune { key in
       key.hasPrefix("cmd:") ? ids.contains(key) : FileManager.default.fileExists(atPath: key)
@@ -150,7 +171,7 @@ final class LauncherController {
         self.setScripts(freshScripts)
         self.forgetMissing()
         self.scores = (try? self.frecency.scores()) ?? [:]
-        if self.mode == nil { self.queryChanged(self.panel.query) }
+        self.refreshSearch()
       }
     }
   }
@@ -163,6 +184,10 @@ final class LauncherController {
 
   func dismiss() {
     panel.dismiss()
+  }
+
+  func showToast(_ text: String) {
+    toast.show(text)
   }
 
   /// Opens the panel straight into `command`, e.g. clipboard history on its hotkey; closes
@@ -273,36 +298,36 @@ final class LauncherController {
   }
 
   /// `perform`, but slow work runs without the panel, which opens only to show output.
-  private func performHidden(_ action: Action) {
-    if panel.isVisible {
-      perform(action)
-      return
-    }
+  private func performHidden(_ action: Action, finishing: Bool = false) {
     switch action {
+    case .enter(let command, let query), .replace(let command, let query):
+      open(command, query: query)
+    case _ where panel.isVisible && !finishing:
+      perform(action)
     case .wait(let work), .background(let work):
       Task { [weak self] in
         let next = await work()
-        self?.performHidden(next)
+        self?.performHidden(next, finishing: true)
       }
     case .toast(let text, let after):
-      performHidden(after)
+      performHidden(after, finishing: finishing)
       toast.show(text)
     case .show:
       enterSearch()
       perform(action)
-      panel.present()
-    case .enter(let command, let query), .replace(let command, let query):
-      open(command, query: query)
-    case .stay, .refresh, .setQuery, .back:
+      if !panel.isVisible { panel.present() }
+    case .close, .stay, .refresh, .setQuery, .back:
       break
-    case .close, .copy, .copyObjects, .paste, .open, .reveal:
+    case .copy(let text):
+      copy(text)
+    case .copyObjects, .paste, .open, .reveal:
       perform(action)
     }
   }
 
   /// Asks `command` for its output again if it is showing, e.g. after a new clip.
   func refresh(_ command: ModeCommand) {
-    guard panel.isVisible, mode === command, !waiting, !message else { return }
+    guard panel.isVisible, mode === command, !waiting, !message, !submitWhenReady else { return }
     request(panel.query, from: command, delay: 0, keep: true)
   }
 
@@ -356,24 +381,34 @@ final class LauncherController {
       guard !Task.isCancelled, let self, self.mode === command else { return }
       self.show(output, keep: keep, restore: restore)
       if present { self.panel.present() }
+      if self.submitWhenReady, self.panel.isVisible, self.panel.query == query {
+        self.submitWhenReady = false
+        self.perform(command.submit(query, row: self.panel.selectedIndex))
+      }
     }
   }
 
   /// Runs `work` as the one pending task, with the spinner on until it ends.
   private func startPending(_ work: @escaping @MainActor () async -> Void) {
     pending?.cancel()
+    submitWhenReady = false
+    waiting = false
     pendingID += 1
     let id = pendingID
     panel.busy = true
     pending = Task { [weak self] in
       await work()
       guard let self, self.pendingID == id else { return }
+      self.pending = nil
       self.panel.busy = self.mode?.busy ?? false
     }
   }
 
   private func cancelPending() {
     pending?.cancel()
+    pending = nil
+    submitWhenReady = false
+    waiting = false
     pendingID += 1
     panel.busy = false
   }
@@ -390,7 +425,7 @@ final class LauncherController {
       panel.setRows([])
       panel.collapsed = true
     case .text, .styled:
-      panel.setRows([])
+      panel.setRows([], keepMenu: keep)
       panel.setLayout(.detail)
       panel.detailMeta.stringValue = ""
       if case .styled(let runs) = output {
@@ -410,7 +445,7 @@ final class LauncherController {
       let index = previousID.isEmpty ? nil : rows.firstIndex { $0.id == previousID }
       var visible = rows
       if !icons { for i in visible.indices { visible[i].icon = nil } }
-      panel.setRows(visible, select: index ?? previous)
+      panel.setRows(visible, select: index ?? previous, keepMenu: keep && index != nil)
       panel.collapsed = false
     }
   }
@@ -439,6 +474,11 @@ final class LauncherController {
     return true
   }
 
+  private func copy(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+  }
+
   private func perform(_ action: Action) {
     switch action {
     case .close:
@@ -446,8 +486,7 @@ final class LauncherController {
     case .stay:
       break
     case .copy(let text):
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(text, forType: .string)
+      copy(text)
       dismiss()
     case .copyObjects(let objects):
       if !objects.isEmpty {
@@ -509,13 +548,14 @@ final class LauncherController {
       panel.setLayout(.list)
       panel.setRows([])
       panel.collapsed = true
-      waiting = true
       startPending { [weak self] in
         let action = await work()
-        self?.waiting = false
-        guard !Task.isCancelled, let self, self.panel.isVisible else { return }
+        guard !Task.isCancelled, let self else { return }
+        self.waiting = false
+        guard self.panel.isVisible else { return }
         self.perform(action)
       }
+      waiting = true
     case .toast(let text, let after):
       perform(after)
       toast.show(text)
@@ -676,8 +716,12 @@ final class LauncherController {
 
   private func submit(_ row: Int) {
     // A message's rows aren't the mode's, so ↵ would act on what it already did.
-    if message { return }
+    if message || waiting { return }
     if let mode {
+      if pending != nil {
+        submitWhenReady = true
+        return
+      }
       perform(mode.submit(panel.query, row: row))
       return
     }

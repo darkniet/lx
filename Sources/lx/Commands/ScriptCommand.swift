@@ -60,12 +60,13 @@ final class ScriptListCommand: ModeCommand {
 
   func output(for query: String) async -> Output {
     let result = await ProcessRunner.run([path, query])
+    guard !Task.isCancelled else { return .none }
+    lines = []
     if result.timedOut { return .text("timed out after 10 s") }
     if result.status != 0 {
       let error = result.stderr.trimmingCharacters(in: .whitespacesAndNewlines)
       return .text(error.isEmpty ? "exited with status \(result.status)" : error)
     }
-    guard !Task.isCancelled else { return .none }
     lines = result.stdout.split(whereSeparator: \.isNewline).map(String.init)
       .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     return .rows(lines.map { PanelRow(title: $0, id: $0) })

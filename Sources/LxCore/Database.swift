@@ -8,7 +8,6 @@ public final class Database {
   public init(path: String) throws {
     if sqlite3_open(path, &handle) != SQLITE_OK {
       let message = handle.map { String(cString: sqlite3_errmsg($0)) } ?? "open failed"
-      sqlite3_close(handle)
       throw DatabaseError.sqlite(message)
     }
     try exec("PRAGMA journal_mode = WAL")
@@ -31,7 +30,11 @@ public final class Database {
       case .null: sqlite3_bind_null(stmt, idx)
       case .int(let v): sqlite3_bind_int64(stmt, idx, v)
       case .double(let v): sqlite3_bind_double(stmt, idx, v)
-      case .text(let v): sqlite3_bind_text(stmt, idx, v, -1, transient)
+      // With its length, so text holding a NUL is stored whole.
+      case .text(let v):
+        let size = UInt64(v.utf8.count)
+        let status = sqlite3_bind_text64(stmt, idx, v, size, transient, UInt8(SQLITE_UTF8))
+        guard status == SQLITE_OK else { throw error() }
       case .blob(let v):
         _ = v.withUnsafeBytes {
           sqlite3_bind_blob(stmt, idx, $0.baseAddress, Int32(v.count), transient)
@@ -71,7 +74,9 @@ public final class Database {
     public func double(_ col: Int32) -> Double { sqlite3_column_double(stmt, col) }
 
     public func text(_ col: Int32) -> String? {
-      sqlite3_column_text(stmt, col).map { String(cString: $0) }
+      guard let text = sqlite3_column_text(stmt, col) else { return nil }
+      let count = Int(sqlite3_column_bytes(stmt, col))
+      return String(decoding: UnsafeBufferPointer(start: text, count: count), as: UTF8.self)
     }
 
     public func blob(_ col: Int32) -> Data? {

@@ -48,8 +48,9 @@ public enum Countdown {
       total += seconds
       index += used
     }
-    let rounded = Int(total.rounded())
-    guard index > 0, rounded >= 1 else { return nil }
+    guard index > 0, let rounded = Int(exactly: total.rounded()),
+      (1...366 * 86400).contains(rounded)
+    else { return nil }
     let label =
       index < words.count
       ? String(text[words[index].startIndex...]).trimmingCharacters(in: .whitespaces) : ""

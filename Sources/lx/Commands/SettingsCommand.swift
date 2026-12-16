@@ -547,9 +547,9 @@ final class SettingsCommand: ModeCommand {
   private func saveChoice(
     _ title: String, hint: String = "", edit: @escaping (inout ConfigFile) -> Void
   ) -> Choice {
-    var file = ConfigFile.load(from: url)
-    edit(&file)
     do {
+      var file = try ConfigFile.load(from: url)
+      edit(&file)
       _ = try file.parse()
     } catch {
       return Self.note((error as? ConfigError)?.message ?? String(describing: error))
@@ -561,9 +561,9 @@ final class SettingsCommand: ModeCommand {
 
   /// Applies `edit` to the file and saves it; the problem, if it could not.
   private func commit(_ edit: (inout ConfigFile) -> Void) -> String? {
-    var file = ConfigFile.load(from: url)
-    edit(&file)
     do {
+      var file = try ConfigFile.load(from: url)
+      edit(&file)
       try file.save(to: url)
     } catch {
       return "could not save: \((error as? ConfigError)?.message ?? error.localizedDescription)"

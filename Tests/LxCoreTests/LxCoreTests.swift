@@ -169,6 +169,26 @@ import Testing
     #expect(Quicklink.expand("no scheme {query}", query: "") == nil)
   }
 
+  @Test func hotkeysMayUseTheEqualsKey() throws {
+    let config = try Config.parse("[hotkeys]\n\"cmd+=\" = \"define\"\n")
+    #expect(config.hotkeys == [HotkeyBinding(keys: "cmd+=", target: "define")])
+  }
+
+  @Test func countsCRLFLinesOnce() {
+    #expect(throws: ConfigError.syntax(line: 3, "unknown key nope")) {
+      try Config.parse("icons = true\r\n\r\nnope = 1\r\n")
+    }
+  }
+
+  @Test func unreadableFileThrows() throws {
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+      "lx-\(UUID().uuidString).toml")
+    try Data([0xFF, 0xFE, 0x00]).write(to: url)
+    defer { try? FileManager.default.removeItem(at: url) }
+    #expect(throws: ConfigError.unreadable(url.path)) { try Config.load(from: url) }
+    #expect(throws: ConfigError.unreadable(url.path)) { try ConfigFile.load(from: url) }
+  }
+
   @Test func missingFileGivesDefaults() throws {
     let url = URL(fileURLWithPath: "/nonexistent/lx/config.toml")
     #expect(try Config.load(from: url) == Config())
@@ -304,6 +324,18 @@ import Testing
     try store.add(text("b"), at: t + 1)
     try store.add(text("a"), at: t + 2)
     #expect(try store.list().map(\.text) == ["a", "b"])
+  }
+
+  @Test func keepsTextWithNUL() throws {
+    let (store, dir) = try makeStore()
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let value = "a\0b" + String(repeating: "é", count: ClipboardStore.previewLength)
+    try store.add(text(value))
+    let entry = try #require(store.search("b").first)
+    #expect(entry.text == String(value.prefix(ClipboardStore.previewLength)))
+    #expect(entry.length == value.count)
+    #expect(try store.text(id: entry.id) == value)
+    #expect(try store.text(id: entry.id, maxLength: 4) == "a\0bé")
   }
 
   @Test func skipsBlank() throws {
@@ -538,6 +570,9 @@ import Testing
     #expect(convert("100 mb to Mb") == "800 Mb")
     #expect(convert("180 deg to rad") == "3.141592654 rad")
     #expect(convert("=5 km to mi") == "3.106855961 mi")
+    #expect(convert("3 days to hours") == "72 hours")
+    #expect(convert("2 cups to ml") == "473.176473 ml")
+    #expect(convert("64 bits to bytes") == "8 bytes")
   }
 
   @Test func convertsTemperatures() {
@@ -755,6 +790,14 @@ import Testing
       file.text == "icons = false\n\n[quicklinks]\ngh = \"https://github.com/search?q={query}\"\n")
   }
 
+  @Test func editsAHotkeyWithTheEqualsKey() throws {
+    var file = ConfigFile("[hotkeys]\n")
+    file.setEntry("hotkeys", "cmd+=", "define")
+    #expect(try file.parse().hotkeys == [HotkeyBinding(keys: "cmd+=", target: "define")])
+    file.removeEntry("hotkeys", "cmd+=")
+    #expect(try file.parse().hotkeys.isEmpty)
+  }
+
   @Test func refusesToSaveWhatDoesNotParse() {
     var file = ConfigFile("")
     file.set("search_url", .string("not a url"))
@@ -864,6 +907,13 @@ import Testing
 }
 
 @Suite struct PortsTests {
+  @Test func readsStartTimes() {
+    let own = ProcessInfo.processInfo.processIdentifier
+    #expect(Ports.startTime(of: own) != nil)
+    #expect(Ports.startTime(of: own) == Ports.startTime(of: own))
+    #expect(Ports.startTime(of: -1) == nil)
+  }
+
   @Test func readsPortQueries() {
     #expect(Ports.port(in: ":3000") == 3000)
     #expect(Ports.port(in: " 8080 ") == 8080)
@@ -887,6 +937,13 @@ import Testing
 }
 
 @Suite struct CountdownTests {
+  @Test func rejectsHugeDurations() {
+    #expect(Countdown.parse("99999999999999999999") == nil)
+    #expect(Countdown.parse(String(repeating: "9", count: 400)) == nil)
+    #expect(Countdown.parse("8784h 1s") == nil)
+    #expect(Countdown.parse("8784h")?.seconds == 366 * 86400)
+  }
+
   @Test func parsesDurationAndLabel() {
     #expect(Countdown.parse("10m tea") == TimerSpec(seconds: 600, label: "tea"))
     #expect(Countdown.parse("1h30m") == TimerSpec(seconds: 5400, label: ""))

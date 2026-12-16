@@ -20,6 +20,12 @@ import Testing
     #expect(runs.first { $0.text == "link" }?.link == URL(string: "https://x.org"))
   }
 
+  @Test func linksOnlyToTheWebAndMail() {
+    let runs = Markdown.render("[a](file:///tmp/x.command) [b](mailto:a@b.org) [c](x-app://do)")
+    #expect(text(runs) == "a b c")
+    #expect(runs.compactMap(\.link).map(\.absoluteString) == ["mailto:a@b.org"])
+  }
+
   @Test func linksBareAddresses() {
     let runs = Markdown.render("See https://go.dev/dl/. Or `https://no.link` and **https://b.org**")
     #expect(text(runs) == "See https://go.dev/dl/. Or https://no.link and https://b.org")

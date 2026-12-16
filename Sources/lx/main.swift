@@ -14,6 +14,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var store: ClipboardStore!
   private var configURL = Config.defaultURL()
   private var configStamp: Date?
+  private var lastConfig: Config?
   private var configTimer: Timer?
   private var settings: SettingsCommand!
   private var initConfig: InitConfigCommand!
@@ -83,7 +84,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // Timers outlast lx, so one started before a restart still counts down.
     Task { await timers.reload() }
     keepAwake.start()
-    let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in self?.checkConfig() }
+    let timer = Timer(timeInterval: 2, repeats: true) { [weak self] _ in
+      MainActor.assumeIsolated { self?.checkConfig() }
+    }
     RunLoop.main.add(timer, forMode: .common)
     configTimer = timer
   }
@@ -104,11 +107,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let config: Config
     do {
       config = try Config.load(from: configURL)
+      lastConfig = config
     } catch {
       problems.append(String(describing: error))
-      config = Config()
+      config = lastConfig ?? Config()
     }
 
+    launcher.configLoaded = lastConfig != nil
     launcher.icons = config.icons
     if !launcher.panel.setFont(config.font) {
       problems.append("font \(config.font) is not installed")
@@ -122,7 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     watcher.isEnabled = config.clipboardHistory
     launcher.refresh(clipboard)
 
-    setLaunchAtLogin(config.launchAtLogin)
+    if lastConfig != nil { setLaunchAtLogin(config.launchAtLogin) }
     guard !recording else { return }
     hotkeys.unregisterAll()
     var bindings: [(String, String, () -> Void)] = [
@@ -158,12 +163,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let other = used[hotkey] {
           problems.append("\(name) \(text) is already lx's \(other)")
         } else if !hotkeys.register(hotkey, action: action) {
-          problems.append("\(name) \(text) is taken by another app")
+          let problem = "\(name) \(text) is taken by another app"
+          problems.append(problem)
+          if name == "launcher_hotkey" { launcher.showToast(problem) }
         } else {
           used[hotkey] = name
         }
       } catch {
         problems.append("\(name): \(error)")
+        if name == "launcher_hotkey" { launcher.showToast("\(name): \(error)") }
       }
     }
     var panelHotkeys: [Hotkey: String] = [:]

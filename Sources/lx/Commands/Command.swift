@@ -182,11 +182,11 @@ protocol Inline {
   func match(_ query: String) -> InlineResult?
   /// Calls `changed` when `match` may now give another result for the same query, like
   /// once currency rates arrive.
-  func observe(_ changed: @escaping () -> Void)
+  func observe(_ changed: @escaping (Inline) -> Void)
 }
 
 extension Inline {
-  func observe(_ changed: @escaping () -> Void) {}
+  func observe(_ changed: @escaping (Inline) -> Void) {}
 }
 
 struct InlineResult {

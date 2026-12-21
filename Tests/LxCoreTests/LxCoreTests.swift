@@ -8,17 +8,28 @@ import Testing
     #expect(try Config.parse("") == Config())
   }
 
+  @Test func clipboardHistoryRequiresOptIn() throws {
+    #expect(try !Config.parse("").clipboardHistory)
+    let legacy = try Config.parse("history_size = 50\nicons = false")
+    #expect(!legacy.clipboardHistory)
+    #expect(!legacy.icons)
+    #expect(throws: ConfigError.self) { try Config.parse("clipboard_history = 500") }
+  }
+
   @Test func parsesAllKeys() throws {
     let config = try Config.parse(
       """
       # lx
       launcher_hotkey = "opt+space"  # trailing comment
-      history_size = 50
+      clipboard_history = true
       launch_at_login = false
       icons = false
+      font = " JetBrains Mono "
       """)
+    #expect(config.font == "JetBrains Mono")
+    #expect(Config().font == "")
     #expect(config.launcherHotkey == "opt+space")
-    #expect(config.historySize == 50)
+    #expect(config.clipboardHistory)
     #expect(config.launchAtLogin == false)
     #expect(config.icons == false)
   }
@@ -30,6 +41,7 @@ import Testing
     #expect(throws: ConfigError.self) { try Config.parse("history_size = 0") }
     #expect(throws: ConfigError.self) { try Config.parse("launcher_hotkey = cmd+space") }
     #expect(throws: ConfigError.self) { try Config.parse("just words") }
+    #expect(throws: ConfigError.self) { try Config.parse("font = Menlo") }
   }
 
   @Test func parsesQuicklinksAndSearchURL() throws {
@@ -174,6 +186,7 @@ import Testing
     try Data([0xFF, 0xFE, 0x00]).write(to: url)
     defer { try? FileManager.default.removeItem(at: url) }
     #expect(throws: ConfigError.unreadable(url.path)) { try Config.load(from: url) }
+    #expect(throws: ConfigError.unreadable(url.path)) { try ConfigFile.load(from: url) }
   }
 
   @Test func missingFileGivesDefaults() throws {
@@ -294,10 +307,10 @@ import Testing
 }
 
 @Suite struct ClipboardStoreTests {
-  func makeStore(limit: Int = 3) throws -> (ClipboardStore, URL) {
+  func makeStore() throws -> (ClipboardStore, URL) {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     let store = try ClipboardStore(
-      db: Database(path: ":memory:"), imageDir: dir.appendingPathComponent("images"), limit: limit)
+      db: Database(path: ":memory:"), imageDir: dir.appendingPathComponent("images"))
     return (store, dir)
   }
 
@@ -320,8 +333,13 @@ import Testing
   @Test func keepsTextWithNUL() throws {
     let (store, dir) = try makeStore()
     defer { try? FileManager.default.removeItem(at: dir) }
-    try store.add(text("a\0b"))
-    #expect(try store.list().map(\.text) == ["a\0b"])
+    let value = "a\0b" + String(repeating: "é", count: ClipboardStore.previewLength)
+    try store.add(text(value))
+    let entry = try #require(store.search("b").first)
+    #expect(entry.text == String(value.prefix(ClipboardStore.previewLength)))
+    #expect(entry.length == value.count)
+    #expect(try store.text(id: entry.id) == value)
+    #expect(try store.text(id: entry.id, maxLength: 4) == "a\0bé")
   }
 
   @Test func skipsBlank() throws {
@@ -332,16 +350,19 @@ import Testing
   }
 
   @Test func trimsUnpinnedAndKeepsPinned() throws {
-    let (store, dir) = try makeStore(limit: 2)
+    let (store, dir) = try makeStore()
     defer { try? FileManager.default.removeItem(at: dir) }
     let t = Date()
     try store.add(text("old"), at: t)
     let old = try #require(try store.list().first)
     try store.setPinned(id: old.id, true)
-    for (i, s) in ["b", "c", "d"].enumerated() {
-      try store.add(text(s), at: t + Double(i + 1))
+    for i in 1...501 {
+      try store.add(text(String(i)), at: t + Double(i))
     }
-    #expect(try store.list().map(\.text) == ["old", "d", "c"])
+    let kept = (2...501).reversed().map(String.init)
+    #expect(try store.list().map(\.text) == ["old"] + kept)
+    try store.setPinned(id: old.id, false)
+    #expect(try store.list().map(\.text) == kept)
   }
 
   @Test func storesImagesAsFilesAndDeletesThem() throws {
@@ -746,8 +767,11 @@ import Testing
 
   @Test func addsKeysBeforeTheFirstTable() throws {
     var file = ConfigFile("[quicklinks]\ngh = \"https://github.com\"\n")
-    file.set("history_size", .int(50))
-    #expect(file.text == "history_size = 50\n\n[quicklinks]\ngh = \"https://github.com\"\n")
+    file.set("clipboard_history", .bool(true))
+    #expect(file.text == "clipboard_history = true\n\n[quicklinks]\ngh = \"https://github.com\"\n")
+    #expect(try file.parse().clipboardHistory)
+    file.set("clipboard_history", nil)
+    #expect(try !file.parse().clipboardHistory)
     var empty = ConfigFile("")
     empty.set("icons", .bool(true))
     #expect(empty.text == "icons = true\n")
@@ -926,8 +950,8 @@ import Testing
   @Test func rejectsHugeDurations() {
     #expect(Countdown.parse("99999999999999999999") == nil)
     #expect(Countdown.parse(String(repeating: "9", count: 400)) == nil)
-    #expect(Countdown.parse("9000h") == nil)
-    #expect(Countdown.parse("8000h")?.seconds == 8000 * 3600)
+    #expect(Countdown.parse("8784h 1s") == nil)
+    #expect(Countdown.parse("8784h")?.seconds == 366 * 86400)
   }
 
   @Test func parsesDurationAndLabel() {

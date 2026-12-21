@@ -22,9 +22,8 @@ import Testing
 
   @Test func linksOnlyToTheWebAndMail() {
     let runs = Markdown.render("[a](file:///tmp/x.command) [b](mailto:a@b.org) [c](x-app://do)")
-    #expect(runs.first { $0.text.contains("a") }?.link == nil)
-    #expect(runs.first { $0.text == "b" }?.link == URL(string: "mailto:a@b.org"))
-    #expect(runs.first { $0.text.contains("c") }?.link == nil)
+    #expect(text(runs) == "a b c")
+    #expect(runs.compactMap(\.link).map(\.absoluteString) == ["mailto:a@b.org"])
   }
 
   @Test func linksBareAddresses() {

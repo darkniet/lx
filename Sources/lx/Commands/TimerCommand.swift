@@ -26,8 +26,9 @@ final class TimerCommand: ModeCommand {
   }
 
   func output(for query: String) async -> Output {
-    spec = Countdown.parse(query)
     await timers.reload()
+    guard !Task.isCancelled else { return .none }
+    spec = Countdown.parse(query)
     let text = query.trimmingCharacters(in: .whitespaces)
     shown = timers.running
     if spec == nil, !text.isEmpty {

@@ -14,7 +14,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
   private var store: ClipboardStore!
   private var configURL = Config.defaultURL()
   private var configStamp: Date?
-  /// The last config that loaded, kept while the file is broken.
   private var lastConfig: Config?
   private var configTimer: Timer?
   private var settings: SettingsCommand!
@@ -34,10 +33,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       ).appendingPathComponent("lx")
       try FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
       let db = try Database(path: support.appendingPathComponent("lx.db").path)
-      store = try ClipboardStore(
-        db: db, imageDir: support.appendingPathComponent("images"), limit: Config().historySize)
-      clipboard = ClipboardCommand(store: store)
+      store = try ClipboardStore(db: db, imageDir: support.appendingPathComponent("images"))
       settings = SettingsCommand(url: configURL)
+      clipboard = ClipboardCommand(
+        store: store, watcher: watcher, enable: settings.enableClipboardHistory)
       initConfig = InitConfigCommand(url: configURL)
       let timerCommand = TimerCommand(timers: timers)
       let ai = AICommand()
@@ -68,7 +67,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       }
     }
     watcher.imageDir = store.imageDir
-    watcher.start()
 
     settings.launcher = launcher
     settings.onSave = { [weak self] in self?.applyConfig() }
@@ -106,37 +104,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
       (try? FileManager.default.attributesOfItem(atPath: configURL.path))?[.modificationDate]
       as? Date
     var problems: [String] = []
-    // A broken file keeps the last config that loaded: falling back to the defaults would
-    // drop hotkeys and quicklinks, and trim clipboard history to the default size.
     let config: Config
-    let loaded: Bool
     do {
       config = try Config.load(from: configURL)
-      loaded = true
+      lastConfig = config
     } catch {
       problems.append(String(describing: error))
       config = lastConfig ?? Config()
-      loaded = lastConfig != nil
     }
-    if loaded { lastConfig = config }
-    launcher.configLoaded = loaded
 
+    launcher.configLoaded = lastConfig != nil
     launcher.icons = config.icons
+    if !launcher.panel.setFont(config.font) {
+      problems.append("font \(config.font) is not installed")
+    }
     launcher.quicklinks = config.quicklinks.map(QuicklinkCommand.init)
     launcher.searchURL = config.searchURL
     launcher.aliases = config.aliases
     for alias in config.aliases where !launcher.canRun(alias.target, aliased: false) {
       problems.append("alias \(alias.keyword): no app or command named \(alias.target)")
     }
-    if loaded {
-      store.limit = config.historySize
-      try? store.trim()
-    } else {
-      // No size known yet: keep every clip until the file is fixed.
-      store.limit = .max
-    }
+    watcher.isEnabled = config.clipboardHistory
+    launcher.refresh(clipboard)
 
-    setLaunchAtLogin(config.launchAtLogin)
+    if lastConfig != nil { setLaunchAtLogin(config.launchAtLogin) }
     guard !recording else { return }
     hotkeys.unregisterAll()
     var bindings: [(String, String, () -> Void)] = [
@@ -172,17 +163,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let other = used[hotkey] {
           problems.append("\(name) \(text) is already lx's \(other)")
         } else if !hotkeys.register(hotkey, action: action) {
-          problems.append("\(name) \(text) is taken by another app")
-          // The problem row is in the panel, which this hotkey would open.
-          if name == "launcher_hotkey" {
-            launcher.showToast("lx: launcher_hotkey \(text) is taken by another app")
-          }
+          let problem = "\(name) \(text) is taken by another app"
+          problems.append(problem)
+          if name == "launcher_hotkey" { launcher.showToast(problem) }
         } else {
           used[hotkey] = name
         }
       } catch {
         problems.append("\(name): \(error)")
-        if name == "launcher_hotkey" { launcher.showToast("lx: launcher_hotkey: \(error)") }
+        if name == "launcher_hotkey" { launcher.showToast("\(name): \(error)") }
       }
     }
     var panelHotkeys: [Hotkey: String] = [:]

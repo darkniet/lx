@@ -68,20 +68,22 @@ final class LauncherController {
   private var detail: ((Int) -> Detail)?
   /// The mode's pending `output`, cancelled by the next edit.
   private var pending: Task<Void, Never>?
+  /// Enter pressed before the mode finished producing rows for the current query.
+  private var submitWhenReady = false
   /// A `.wait` is running; a refresh would cancel it.
   private var waiting = false
   /// A `.show` text is up; a refresh would replace it before it was read.
   private var message = false
   /// Bumped for each new pending task, so only the latest one clears the spinner.
   private var pendingID = 0
-  /// The query the mode's output on show is for; ↵ waits for the output of a newer one.
-  private var shownQuery: String?
 
   private var iconCache: [String: NSImage] = [:]
 
   /// A problem to show above the results, e.g. a broken config.
-  var notice: String?
-  /// The config loaded, so `quicklinks` are the user's: until then their launch counts stay.
+  var notice: String? {
+    didSet { if notice != oldValue { refreshSearch() } }
+  }
+  /// Until the first successful load, missing quicklinks may just be unreadable.
   var configLoaded = false
   /// From the config's `[quicklinks]`.
   var quicklinks: [Command] = []
@@ -120,29 +122,35 @@ final class LauncherController {
     panel.onHotkey = { [weak self] in self?.panelHotkey($0) ?? false }
     // A hidden recorder would keep the hotkeys paused, so closing leaves it.
     panel.onDismiss = { [weak self] in
-      guard let self, self.recording else { return }
+      guard let self else { return }
+      self.submitWhenReady = false
+      guard self.recording else { return }
       self.parents = []
       self.mode = nil
     }
     apps = AppIndex.scan()
     setScripts(ScriptIndex.scan())
     for inline in inlines {
-      inline.observe { [weak self] in
-        guard let self, self.panel.isVisible, self.mode == nil, !self.message, !self.waiting
+      inline.observe { [weak self] source in
+        guard let self, case .inline? = self.items.first, source.match(self.panel.query) != nil
         else { return }
-        self.queryChanged(self.panel.query)
+        self.refreshSearch()
       }
     }
+  }
+
+  private func refreshSearch() {
+    guard panel.isVisible, mode == nil, !message, !waiting else { return }
+    queryChanged(panel.query)
   }
 
   /// Drops launch counts of apps that were uninstalled and commands that are gone. Call it
   /// once quicklinks are set, or their counts go too.
   func forgetMissing() {
+    guard configLoaded else { return }
     let ids = Set(everyCommand.map { "cmd:\($0.id)" })
-    let loaded = configLoaded
     try? frecency.prune { key in
-      key.hasPrefix("cmd:")
-        ? !loaded || ids.contains(key) : FileManager.default.fileExists(atPath: key)
+      key.hasPrefix("cmd:") ? ids.contains(key) : FileManager.default.fileExists(atPath: key)
     }
   }
 
@@ -163,10 +171,7 @@ final class LauncherController {
         self.setScripts(freshScripts)
         self.forgetMissing()
         self.scores = (try? self.frecency.scores()) ?? [:]
-        // Not over a message or a `.wait`, which typing would drop.
-        if self.panel.isVisible, self.mode == nil, !self.message, !self.waiting {
-          self.queryChanged(self.panel.query)
-        }
+        self.refreshSearch()
       }
     }
   }
@@ -179,6 +184,10 @@ final class LauncherController {
 
   func dismiss() {
     panel.dismiss()
+  }
+
+  func showToast(_ text: String) {
+    toast.show(text)
   }
 
   /// Opens the panel straight into `command`, e.g. clipboard history on its hotkey; closes
@@ -203,8 +212,8 @@ final class LauncherController {
 
   /// The apps and commands named like `query`, best first, as a hotkey could run them.
   func suggestions(_ query: String, limit: Int = 8) -> [PanelRow] {
-    rank(allItems, query).prefix(limit).map { item in
-      switch item {
+    search.suggestions(query).prefix(limit).map { item in
+      switch Self.item(item) {
       case .app(let app):
         PanelRow(
           title: app.name, hint: "app", icon: icon(app.path),
@@ -271,98 +280,41 @@ final class LauncherController {
     return Hotkey(keyCode: code, modifiers: mods)
   }
 
-  /// What an alias starting `target` stands for, else an app or command named exactly
-  /// `target` (commands first), else a command that takes the rest as its argument, like
-  /// `gh swift`.
   private func resolve(_ target: String, aliased: Bool = true) -> Item? {
-    if aliased, let expanded = Alias.expand(target, aliases),
-      let item = resolve(expanded, aliased: false)
-    {
-      return item
-    }
-    let lower = target.trimmingCharacters(in: .whitespaces).lowercased()
-    if let command = allCommands.first(where: { $0.name.lowercased() == lower }) {
-      return .command(command, argument: "")
-    }
-    if let app = apps.first(where: { $0.name.lowercased() == lower }) { return .app(app) }
-    return commandWithArgument(target).map { .command($0, argument: $1) }
-  }
-
-  /// Shows `text` in a toast at the bottom of the screen.
-  func showToast(_ text: String) {
-    toast.show(text)
+    search.resolve(target, aliased: aliased).map(Self.item)
   }
 
   /// `perform`, but slow work runs without the panel, which opens only to show output.
-  private func performHidden(_ action: Action) {
-    // Through `open`, so a mode's hotkey closes it when it is showing.
-    if case .enter(let command, let query) = action {
-      return open(command, query: query)
-    }
-    if case .replace(let command, let query) = action {
-      return open(command, query: query)
-    }
-    if panel.isVisible {
-      perform(action)
-      return
-    }
+  private func performHidden(_ action: Action, finishing: Bool = false) {
     switch action {
+    case .enter(let command, let query), .replace(let command, let query):
+      open(command, query: query)
+    case _ where panel.isVisible && !finishing:
+      perform(action)
     case .wait(let work), .background(let work):
       Task { [weak self] in
         let next = await work()
-        self?.finishHidden(next)
+        self?.performHidden(next, finishing: true)
       }
     case .toast(let text, let after):
-      performHidden(after)
+      performHidden(after, finishing: finishing)
       toast.show(text)
     case .show:
       enterSearch()
       perform(action)
-      panel.present()
-    case .enter(let command, let query), .replace(let command, let query):
-      open(command, query: query)
-    case .stay, .refresh, .setQuery, .back:
-      break
-    case .close, .copy, .copyObjects, .paste, .open, .reveal:
-      perform(action)
-    }
-  }
-
-  /// Ends work that ran without the panel. If the panel was opened meanwhile, it is left
-  /// as it is, unless there is output to show.
-  private func finishHidden(_ action: Action) {
-    guard panel.isVisible else { return performHidden(action) }
-    switch action {
-    case .wait(let work), .background(let work):
-      Task { [weak self] in
-        let next = await work()
-        self?.finishHidden(next)
-      }
-    case .toast(let text, let after):
-      finishHidden(after)
-      toast.show(text)
-    case .copy(let text):
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(text, forType: .string)
-    case .copyObjects(let objects), .paste(let objects):
-      guard !objects.isEmpty else { break }
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.writeObjects(objects)
-    case .show:
-      enterSearch()
-      perform(action)
-    case .enter(let command, let query), .replace(let command, let query):
-      open(command, query: query)
-    case .open, .reveal:
-      perform(action)
+      if !panel.isVisible { panel.present() }
     case .close, .stay, .refresh, .setQuery, .back:
       break
+    case .copy(let text):
+      copy(text)
+    case .copyObjects, .paste, .open, .reveal:
+      perform(action)
     }
   }
 
   /// Asks `command` for its output again if it is showing, e.g. after a new clip.
   func refresh(_ command: ModeCommand) {
-    guard panel.isVisible, mode === command, !waiting, !message else { return }
+    guard panel.isVisible, mode === command, !waiting, !message, !submitWhenReady else { return }
     request(panel.query, from: command, delay: 0, keep: true)
   }
 
@@ -404,11 +356,10 @@ final class LauncherController {
 
   /// Asks `command` for the output of `query` once typing pauses for `delay` seconds.
   /// `keep` leaves the selection on the same row, for refreshes; `restore` puts it on the
-  /// row with that id, else that index. `then` runs once the output shows.
+  /// row with that id, else that index.
   private func request(
     _ query: String, from command: ModeCommand, delay: Double = 0.12, keep: Bool = false,
-    present: Bool = false, restore: (row: Int, id: String)? = nil,
-    then: (@MainActor () -> Void)? = nil
+    present: Bool = false, restore: (row: Int, id: String)? = nil
   ) {
     startPending { [weak self] in
       if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
@@ -416,15 +367,18 @@ final class LauncherController {
       let output = await command.output(for: query)
       guard !Task.isCancelled, let self, self.mode === command else { return }
       self.show(output, keep: keep, restore: restore)
-      self.shownQuery = query
       if present { self.panel.present() }
-      then?()
+      if self.submitWhenReady, self.panel.isVisible, self.panel.query == query {
+        self.submitWhenReady = false
+        self.perform(command.submit(query, row: self.panel.selectedIndex))
+      }
     }
   }
 
   /// Runs `work` as the one pending task, with the spinner on until it ends.
   private func startPending(_ work: @escaping @MainActor () async -> Void) {
     pending?.cancel()
+    submitWhenReady = false
     waiting = false
     pendingID += 1
     let id = pendingID
@@ -432,12 +386,15 @@ final class LauncherController {
     pending = Task { [weak self] in
       await work()
       guard let self, self.pendingID == id else { return }
+      self.pending = nil
       self.panel.busy = self.mode?.busy ?? false
     }
   }
 
   private func cancelPending() {
     pending?.cancel()
+    pending = nil
+    submitWhenReady = false
     waiting = false
     pendingID += 1
     panel.busy = false
@@ -450,7 +407,6 @@ final class LauncherController {
     message = false
     detail = nil
     modeRows = []
-    shownQuery = nil
     switch output {
     case .none:
       panel.setRows([])
@@ -476,7 +432,7 @@ final class LauncherController {
       let index = previousID.isEmpty ? nil : rows.firstIndex { $0.id == previousID }
       var visible = rows
       if !icons { for i in visible.indices { visible[i].icon = nil } }
-      panel.setRows(visible, select: index ?? previous, keepMenu: keep)
+      panel.setRows(visible, select: index ?? previous, keepMenu: keep && index != nil)
       panel.collapsed = false
     }
   }
@@ -505,6 +461,11 @@ final class LauncherController {
     return true
   }
 
+  private func copy(_ text: String) {
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+  }
+
   private func perform(_ action: Action) {
     switch action {
     case .close:
@@ -512,8 +473,7 @@ final class LauncherController {
     case .stay:
       break
     case .copy(let text):
-      NSPasteboard.general.clearContents()
-      NSPasteboard.general.setString(text, forType: .string)
+      copy(text)
       dismiss()
     case .copyObjects(let objects):
       if !objects.isEmpty {
@@ -577,7 +537,6 @@ final class LauncherController {
       panel.collapsed = true
       startPending { [weak self] in
         let action = await work()
-        // Cancelled, it was superseded, and `waiting` may be a newer `.wait`'s.
         guard !Task.isCancelled, let self else { return }
         self.waiting = false
         guard self.panel.isVisible else { return }
@@ -623,31 +582,10 @@ final class LauncherController {
     // Typing drops a pending `.wait` result and any text it showed.
     cancelPending()
     panel.setLayout(.list)
-    let lower = query.trimmingCharacters(in: .whitespaces).lowercased()
-    if lower.isEmpty {
-      items = []
-    } else if let alias = Alias.expand(query, aliases).flatMap({ resolve($0, aliased: false) }) {
-      // An alias puts what it stands for first, like Ghostty for `gh`.
-      items = [alias] + rank(allItems, query).filter { $0.key != alias.key }
-    } else if let (command, argument) = commandWithArgument(query) {
-      // Apps and commands named like the whole query, like Find My for `find my`, go first.
-      let named = allItems.filter { $0.name.lowercased().hasPrefix(query.lowercased()) }
-      items = rank(named, query) + [.command(command, argument: argument)]
-    } else {
-      items = rank(allItems, query)
-      let inline = inlines.lazy.compactMap { $0.match(query) }.first
-      // Other modes and the web only when nothing is named like the query: fuzzy hits
-      // like Contacts for `cats` don't count. A leading `=` is always a calculation, so a
-      // half-typed one like `=(1+2)*` gets no fallbacks either.
-      if let inline {
-        items.insert(.inline(inline), at: 0)
-      } else if !lower.hasPrefix("="),
-        !items.contains(where: { $0.name.lowercased().hasPrefix(lower) })
-      {
-        items += fallbacks(query, listed: items)
-        if let web = webSearch(query) { items.append(.inline(web)) }
-      }
-    }
+    let results = search.results(query) { inlines.lazy.compactMap { $0.match(query) }.first }
+    items = results.items.map(Self.item)
+    if let inline = results.inline { items.insert(.inline(inline), at: 0) }
+    if results.web, let web = webSearch(query) { items.append(.inline(web)) }
     var rows = items.map { item -> PanelRow in
       switch item {
       case .app(let app):
@@ -668,14 +606,26 @@ final class LauncherController {
     panel.collapsed = rows.isEmpty
   }
 
-  private var allItems: [Item] {
-    // The web search shows only as the last-row fallback, never as a search hit.
-    apps.map(Item.app)
-      + allCommands.filter { !($0 is WebSearchCommand) }.map { .command($0, argument: "") }
+  /// Apps and commands as `LauncherSearch` ranks and routes them.
+  private var search: LauncherSearch<any Command> {
+    LauncherSearch(
+      apps: apps,
+      commands: allCommands.map { command in
+        SearchCommand(
+          ref: command, id: command.id, name: command.name,
+          takesArgument: command.takesArgument,
+          fallback: (command as? ModeCommand)?.fallback ?? false,
+          // The web search shows only as the last-row fallback, never as a search hit.
+          listed: !(command is WebSearchCommand))
+      },
+      aliases: aliases, scores: scores)
   }
 
-  private func rank(_ items: [Item], _ query: String) -> [Item] {
-    Ranker.rank(items, query: query, name: \.name) { [scores] in scores[$0.key] ?? 0 }
+  private static func item(_ found: SearchItem<any Command>) -> Item {
+    switch found {
+    case .app(let app): .app(app)
+    case .command(let command, let argument): .command(command.ref, argument: argument)
+    }
   }
 
   /// ↑ on an empty query starts walking past queries, on `=` past calculations only;
@@ -696,26 +646,6 @@ final class LauncherController {
       queryChanged(query)
     }
     return true
-  }
-
-  /// `define word` → the define command and "word". The longest matching name wins.
-  private func commandWithArgument(_ query: String) -> (Command, String)? {
-    let lower = query.lowercased()
-    let command = allCommands.filter {
-      $0.takesArgument && lower.hasPrefix($0.name.lowercased() + " ")
-    }.max { $0.name.count < $1.name.count }
-    guard let command else { return nil }
-    let argument = query.dropFirst(command.name.count + 1)
-    return (command, argument.trimmingCharacters(in: .whitespaces))
-  }
-
-  /// `define query`, `find query` …: every fallback mode not already listed, run on the query.
-  private func fallbacks(_ query: String, listed: [Item]) -> [Item] {
-    let text = query.trimmingCharacters(in: .whitespaces)
-    let shown = Set(listed.map(\.key))
-    return allCommands.compactMap { $0 as? ModeCommand }
-      .filter { $0.fallback && !shown.contains("cmd:\($0.id)") }
-      .map { .command($0, argument: text) }
   }
 
   /// The last row, "search the web for …", unless `search_url` is empty.
@@ -744,13 +674,10 @@ final class LauncherController {
 
   private func submit(_ row: Int) {
     // A message's rows aren't the mode's, so ↵ would act on what it already did.
-    if message { return }
+    if message || waiting { return }
     if let mode {
-      // Typed faster than the output came: ↵ acts on the output of what is typed now.
-      guard shownQuery == panel.query else {
-        request(panel.query, from: mode, delay: 0, keep: true) { [weak self] in
-          self?.submit(self?.panel.selectedIndex ?? row)
-        }
+      if pending != nil {
+        submitWhenReady = true
         return
       }
       perform(mode.submit(panel.query, row: row))

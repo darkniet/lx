@@ -298,18 +298,6 @@ final class SettingsCommand: ModeCommand {
           }
         }
       }
-    case .number:
-      return SettingEditor(
-        prompt: "settings › \(setting.title) ›", placeholder: "number of entries",
-        about: setting.about
-      ) { [weak self] text in
-        guard let self else { return [] }
-        let value = text.trimmingCharacters(in: .whitespaces)
-        guard let n = Int(value) else {
-          return [Self.note(value.isEmpty ? "type a number" : "not a whole number")]
-        }
-        return [self.saveChoice("keep \(n) entries") { $0.set(setting.key, .int(n)) }]
-      }
     case .url:
       return SettingEditor(
         prompt: "settings › \(setting.title) ›",
@@ -328,6 +316,40 @@ final class SettingsCommand: ModeCommand {
           ) { $0.set(setting.key, .string(value)) }
         ]
       }
+    case .font:
+      let families = Self.monospaceFamilies()
+      return SettingEditor(
+        prompt: "settings › \(setting.title) ›", placeholder: "a monospace font",
+        about: setting.about
+      ) { [weak self] text in
+        guard let self else { return [] }
+        let query = text.trimmingCharacters(in: .whitespaces)
+        var choices: [Choice] = []
+        if query.isEmpty {
+          choices.append(self.saveChoice("use the default") { $0.set(setting.key, nil) })
+        }
+        let matched = families.compactMap { family in
+          Fuzzy.score(query, family).map { (family, $0) }
+        }
+        for (family, _) in query.isEmpty ? matched : matched.sorted(by: { $0.1 > $1.1 }) {
+          let row = PanelRow(
+            title: family, hint: family == config.font ? "current" : "↵",
+            matches: Fuzzy.positions(query, family))
+          choices.append(
+            Choice(row: row) { [weak self] in
+              self?.commit { $0.set(setting.key, .string(family)) }.map(Action.show) ?? .back
+            })
+        }
+        return choices.isEmpty ? [Self.note("no monospace font matches “\(query)”")] : choices
+      }
+    }
+  }
+
+  /// Installed monospace font families, for the font editor.
+  private static func monospaceFamilies() -> [String] {
+    NSFontManager.shared.availableFontFamilies.filter {
+      NSFontManager.shared.font(withFamily: $0, traits: [], weight: 5, size: 12)?.isFixedPitch
+        == true
     }
   }
 
@@ -338,15 +360,9 @@ final class SettingsCommand: ModeCommand {
       about: "The word you type before the query, like “gh” in “gh swift”. Next comes the URL."
     ) { [weak self] text in
       guard let self else { return [] }
-      let keyword = text.trimmingCharacters(in: .whitespaces)
-      if keyword.isEmpty { return [Self.note("type a keyword")] }
-      if keyword.contains(" ") { return [Self.note("a keyword is one word")] }
-      let config = try? ConfigFile.load(from: self.url).parse()
-      if keyword != old?.keyword,
-        config?.quicklinks.contains(where: { $0.keyword == keyword }) == true
-      {
-        return [Self.note("\(keyword) is already a quicklink")]
-      }
+      let checked = SettingsCheck.quicklinkKeyword(
+        text, in: self.config(), editing: old?.keyword)
+      guard case .success(let keyword) = checked else { return [Self.note(checked)] }
       let next = self.urlEditor(keyword: keyword, old: old)
       return [
         Choice(row: PanelRow(title: "next: the URL for \(keyword)", hint: "↵")) {
@@ -425,19 +441,8 @@ final class SettingsCommand: ModeCommand {
         + "stands for."
     ) { [weak self] text in
       guard let self else { return [] }
-      let keyword = text.trimmingCharacters(in: .whitespaces)
-      if keyword.isEmpty { return [Self.note("type a keyword")] }
-      if keyword.contains(" ") { return [Self.note("an alias is one word")] }
-      let config = try? ConfigFile.load(from: self.url).parse()
-      let lower = keyword.lowercased()
-      if lower != old?.keyword.lowercased(),
-        config?.aliases.contains(where: { $0.keyword.lowercased() == lower }) == true
-      {
-        return [Self.note("\(keyword) is already an alias")]
-      }
-      if config?.quicklinks.contains(where: { $0.keyword.lowercased() == lower }) == true {
-        return [Self.note("\(keyword) is already a quicklink")]
-      }
+      let checked = SettingsCheck.aliasKeyword(text, in: self.config(), editing: old?.keyword)
+      guard case .success(let keyword) = checked else { return [Self.note(checked)] }
       let next = self.aliasTargetEditor(keyword: keyword, old: old)
       return [
         Choice(row: PanelRow(title: "next: what \(keyword) stands for", hint: "↵")) {
@@ -491,43 +496,34 @@ final class SettingsCommand: ModeCommand {
   private func hotkeyChoices(
     _ text: String, except: String?, valid: (Hotkey) -> Choice
   ) -> [Choice] {
-    let value = text.trimmingCharacters(in: .whitespaces)
-    if value.isEmpty { return [Self.note("press the keys, or type them like opt+space")] }
-    guard let hotkey = try? Hotkey.parse(value) else {
-      return [Self.note("not a hotkey yet: \(value)")]
+    switch SettingsCheck.hotkey(text, in: config(), except: except) {
+    case .success(let hotkey): [valid(hotkey)]
+    case .failure(let problem): [Self.note(problem.message)]
     }
-    if let owner = owner(of: hotkey, except: except) {
-      return [Self.note("\(hotkey.symbols) is already \(owner)")]
-    }
-    return [valid(hotkey)]
   }
 
-  /// What in lx already uses `hotkey`, apart from the entry whose keys are `except`.
-  private func owner(of hotkey: Hotkey, except: String?) -> String? {
-    guard let config = try? ConfigFile.load(from: url).parse() else { return nil }
-    let skip = except.flatMap { try? Hotkey.parse($0) }
-    var owners = [(config.launcherHotkey, "the launcher hotkey")]
-    owners += config.hotkeys.map { ($0.keys, "the hotkey for \($0.target)") }
-    owners += config.panelHotkeys.map { ($0.keys, "the panel hotkey for \($0.target)") }
-    return owners.first { keys, _ in
-      let other = try? Hotkey.parse(keys)
-      return other == hotkey && other != skip
-    }?.1
+  /// The config as the file has it now; nil when it does not load.
+  private func config() -> Config? {
+    try? ConfigFile.load(from: url).parse()
   }
 
   // MARK: - Saving
+
+  func enableClipboardHistory() -> Action {
+    commit { $0.set("clipboard_history", .bool(true)) }.map(Action.show) ?? .stay
+  }
 
   /// A row whose ↵ saves `edit`, or says why the file would not take it.
   private func saveChoice(
     _ title: String, hint: String = "", edit: @escaping (inout ConfigFile) -> Void
   ) -> Choice {
-    var file = ConfigFile.load(from: url)
-    edit(&file)
+    let problem: String?
     do {
-      _ = try file.parse()
+      problem = try ConfigFile.load(from: url).problem(after: edit)
     } catch {
-      return Self.note((error as? ConfigError)?.message ?? String(describing: error))
+      problem = (error as? ConfigError)?.message ?? String(describing: error)
     }
+    if let problem { return Self.note(problem) }
     return Choice(row: PanelRow(title: title, hint: hint.isEmpty ? "↵" : hint)) { [weak self] in
       self?.commit(edit).map(Action.show) ?? .back
     }
@@ -535,9 +531,9 @@ final class SettingsCommand: ModeCommand {
 
   /// Applies `edit` to the file and saves it; the problem, if it could not.
   private func commit(_ edit: (inout ConfigFile) -> Void) -> String? {
-    var file = ConfigFile.load(from: url)
-    edit(&file)
     do {
+      var file = try ConfigFile.load(from: url)
+      edit(&file)
       try file.save(to: url)
     } catch {
       return "could not save: \((error as? ConfigError)?.message ?? error.localizedDescription)"
@@ -568,6 +564,11 @@ final class SettingsCommand: ModeCommand {
     Choice(row: PanelRow(title: "! \(text)", dim: true), pick: nil)
   }
 
+  private static func note<T>(_ failed: Result<T, SettingProblem>) -> Choice {
+    if case .failure(let problem) = failed { return note(problem.message) }
+    return note("")
+  }
+
   private static func symbols(_ keys: String) -> String {
     (try? Hotkey.parse(keys))?.symbols ?? keys
   }
@@ -578,8 +579,8 @@ private struct Setting {
   enum Kind {
     case hotkey(KeyPath<Config, String>)
     case toggle(KeyPath<Config, Bool>)
-    case number(KeyPath<Config, Int>)
     case url(KeyPath<Config, String>)
+    case font(KeyPath<Config, String>)
   }
 
   let key: String
@@ -590,9 +591,8 @@ private struct Setting {
   /// The value as the config file has it, to start an edit from.
   func raw(_ config: Config) -> String {
     switch kind {
-    case .hotkey(let p), .url(let p): config[keyPath: p]
+    case .hotkey(let p), .url(let p), .font(let p): config[keyPath: p]
     case .toggle(let p): String(config[keyPath: p])
-    case .number(let p): String(config[keyPath: p])
     }
   }
 
@@ -601,10 +601,10 @@ private struct Setting {
     switch kind {
     case .hotkey(let p): (try? Hotkey.parse(config[keyPath: p]))?.symbols ?? config[keyPath: p]
     case .toggle(let p): config[keyPath: p] ? "on" : "off"
-    case .number(let p): String(config[keyPath: p])
     case .url(let p):
       config[keyPath: p].isEmpty
         ? "off" : Quicklink.expand(config[keyPath: p], query: "")?.host() ?? config[keyPath: p]
+    case .font(let p): config[keyPath: p].isEmpty ? "default" : config[keyPath: p]
     }
   }
 
@@ -616,11 +616,16 @@ private struct Setting {
       key: "icons", title: "show icons", kind: .toggle(\.icons),
       about: "Shows app and command icons in front of each row."),
     Setting(
+      key: "font", title: "font", kind: .font(\.font),
+      about: "The font for all of lx's text. The default is the system monospace font, "
+        + "SF Mono."),
+    Setting(
       key: "launch_at_login", title: "launch at login", kind: .toggle(\.launchAtLogin),
       about: "Starts lx when you log in."),
     Setting(
-      key: "history_size", title: "clipboard history size", kind: .number(\.historySize),
-      about: "How many clipboard entries to keep. Pinned entries do not count and never age out."),
+      key: "clipboard_history", title: "clipboard history", kind: .toggle(\.clipboardHistory),
+      about: "Saves the last \(ClipboardStore.limit) unpinned clips on this Mac. "
+        + "Turning it off stops recording without deleting saved clips."),
     Setting(
       key: "search_url", title: "web search", kind: .url(\.searchURL),
       about: "Where “search the web for …” goes, with {query} where the query goes. "

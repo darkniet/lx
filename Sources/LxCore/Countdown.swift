@@ -48,10 +48,9 @@ public enum Countdown {
       total += seconds
       index += used
     }
-    // A huge number would overflow `Int`; no timer needs to run longer than a year.
-    guard index > 0, total.isFinite, total <= Double(maxSeconds) else { return nil }
-    let rounded = Int(total.rounded())
-    guard rounded >= 1 else { return nil }
+    guard index > 0, let rounded = Int(exactly: total.rounded()),
+      (1...366 * 86400).contains(rounded)
+    else { return nil }
     let label =
       index < words.count
       ? String(text[words[index].startIndex...]).trimmingCharacters(in: .whitespaces) : ""
@@ -127,9 +126,6 @@ public enum Countdown {
     guard (0..<24).contains(hour) else { return nil }
     return (hour, minute)
   }
-
-  /// The longest timer: a year.
-  public static let maxSeconds = 366 * 86400
 
   private static func isNumeric(_ c: Character) -> Bool { c.isASCII && (c.isNumber || c == ".") }
 

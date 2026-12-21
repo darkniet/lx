@@ -55,6 +55,8 @@ public struct NewClip: Sendable {
 
 /// Clipboard history in SQLite, with images as PNG files next to the database.
 public final class ClipboardStore {
+  /// Pinned clips do not count towards this limit.
+  public static let limit = 500
   /// Characters of text loaded per entry for listing and searching.
   public static let previewLength = 2000
   /// Text, RTF or HTML larger than this many bytes is not kept: the text skips the clip,
@@ -65,14 +67,12 @@ public final class ClipboardStore {
 
   private let db: Database
   public let imageDir: URL
-  public var limit: Int
   /// The listed entries with their lowercased search text, until the next write.
   private var cache: [(entry: ClipEntry, haystack: String)]?
 
-  public init(db: Database, imageDir: URL, limit: Int) throws {
+  public init(db: Database, imageDir: URL) throws {
     self.db = db
     self.imageDir = imageDir
-    self.limit = limit
     try FileManager.default.createDirectory(at: imageDir, withIntermediateDirectories: true)
     try db.exec(
       """
@@ -91,6 +91,7 @@ public final class ClipboardStore {
         ts REAL NOT NULL
       )
       """)
+    try trim()
   }
 
   /// Stores a clip. A clip already in history moves to the top instead of duplicating.
@@ -110,7 +111,7 @@ public final class ClipboardStore {
       """
       INSERT INTO clips (hash, kind, text, rtf, html, image, width, height, app, ts)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT(hash) DO UPDATE SET kind = excluded.kind, rtf = excluded.rtf,
+      ON CONFLICT(hash) DO UPDATE SET kind = excluded.kind, text = excluded.text, rtf = excluded.rtf,
         html = excluded.html, app = excluded.app, ts = excluded.ts
       """,
       [
@@ -138,20 +139,23 @@ public final class ClipboardStore {
   private func entries() throws -> [(entry: ClipEntry, haystack: String)] {
     if let cache { return cache }
     var out: [(entry: ClipEntry, haystack: String)] = []
+    // SQLite's substr and length stop at NUL. Only those clips need the full text in Swift.
     try db.run(
       """
       SELECT id, kind,
-        CASE kind WHEN 'files' THEN text ELSE substr(CAST(text AS BLOB), 1, ?) END,
+        CASE WHEN kind = 'files' OR instr(CAST(text AS BLOB), x'00') THEN text
+          ELSE substr(text, 1, ?) END,
         length(text), image, width, height, app, pinned, ts FROM clips
       ORDER BY pinned DESC, ts DESC
-      """, [.int(Int64(Self.previewLength * 4))]
+      """, [.int(Int64(Self.previewLength))]
     ) { row in
       let kind = ClipEntry.Kind(rawValue: row.text(1) ?? "") ?? .text
-      let text = Self.decode(row.blob(2))
+      let text = row.text(2) ?? ""
+      let length = text.utf8.contains(0) ? text.count : Int(row.int(3))
       let entry = ClipEntry(
         id: row.int(0), kind: kind,
         text: kind == .files ? text : String(text.prefix(Self.previewLength)),
-        length: Int(row.int(3)), imageFile: row.text(4),
+        length: length, imageFile: row.text(4),
         width: Int(row.int(5)), height: Int(row.int(6)), app: row.text(7),
         pinned: row.int(8) != 0, date: Date(timeIntervalSince1970: row.double(9)))
       out.append((entry, "\(entry.text) \(entry.app ?? "") \(entry.title)".lowercased()))
@@ -163,24 +167,10 @@ public final class ClipboardStore {
   /// The full plain text of an entry, or its first `maxLength` characters.
   public func text(id: Int64, maxLength: Int? = nil) throws -> String {
     var text = ""
-    if let maxLength {
-      try db.run(
-        "SELECT substr(CAST(text AS BLOB), 1, ?) FROM clips WHERE id = ?",
-        [.int(Int64(maxLength) * 4), .int(id)]
-      ) { row in text = String(Self.decode(row.blob(0)).prefix(maxLength)) }
-    } else {
-      try db.run("SELECT text FROM clips WHERE id = ?", [.int(id)]) { row in
-        text = row.text(0) ?? ""
-      }
+    try db.run("SELECT text FROM clips WHERE id = ?", [.int(id)]) { row in
+      text = row.text(0) ?? ""
     }
-    return text
-  }
-
-  /// Text that SQL cut as UTF-8 bytes, since SQLite's text functions stop at a NUL. A code
-  /// point takes at most four bytes, so four bytes per character wanted is enough before
-  /// `prefix` cuts at characters.
-  private static func decode(_ bytes: Data?) -> String {
-    String(decoding: bytes ?? Data(), as: UTF8.self)
+    return maxLength.map { String(text.prefix(max(0, $0))) } ?? text
   }
 
   /// The rich payloads of an entry, for writing it back to the pasteboard.
@@ -199,6 +189,7 @@ public final class ClipboardStore {
   public func setPinned(id: Int64, _ pinned: Bool) throws {
     try db.run("UPDATE clips SET pinned = ? WHERE id = ?", [.int(pinned ? 1 : 0), .int(id)])
     cache = nil
+    if !pinned { try trim() }
   }
 
   public func delete(id: Int64) throws {
@@ -211,12 +202,12 @@ public final class ClipboardStore {
   }
 
   /// Drops the oldest unpinned entries beyond `limit`.
-  public func trim() throws {
+  private func trim() throws {
     try deleteRows(
       """
       WHERE pinned = 0 AND id NOT IN (
         SELECT id FROM clips WHERE pinned = 0 ORDER BY ts DESC LIMIT ?)
-      """, [.int(Int64(limit))])
+      """, [.int(Int64(Self.limit))])
   }
 
   private func deleteRows(_ whereClause: String, _ values: [Database.Value]) throws {

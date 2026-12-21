@@ -6,13 +6,24 @@ public struct ConfigFile: Equatable, Sendable {
   public private(set) var lines: [String]
 
   public init(_ text: String) {
-    lines = text.isEmpty ? [] : text.components(separatedBy: "\n")
+    lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+      .map(String.init)
     if lines.last == "" { lines.removeLast() }
   }
 
   /// The file at `url`, or an empty one when it does not exist yet.
-  public static func load(from url: URL) -> ConfigFile {
-    ConfigFile((try? String(contentsOf: url, encoding: .utf8)) ?? "")
+  public static func load(from url: URL) throws -> ConfigFile {
+    ConfigFile(try read(from: url))
+  }
+
+  static func read(from url: URL) throws -> String {
+    do {
+      return try String(contentsOf: url, encoding: .utf8)
+    } catch CocoaError.fileReadNoSuchFile {
+      return ""
+    } catch {
+      throw ConfigError.unreadable(url.path)
+    }
   }
 
   public var text: String { lines.isEmpty ? "" : lines.joined(separator: "\n") + "\n" }
@@ -23,9 +34,10 @@ public struct ConfigFile: Equatable, Sendable {
     # lx settings. Changes apply within two seconds of saving.
 
     # launcher_hotkey = "cmd+space"
-    # history_size = 200
+    # clipboard_history = false
     # launch_at_login = true
     # icons = true
+    # font = "Menlo"
     # search_url = "https://duckduckgo.com/?q={query}"
 
     [quicklinks]
@@ -105,13 +117,11 @@ public struct ConfigFile: Equatable, Sendable {
 
   public enum Value: Equatable, Sendable {
     case string(String)
-    case int(Int)
     case bool(Bool)
 
     var toml: String {
       switch self {
       case .string(let s): "\"\(s)\""
-      case .int(let n): String(n)
       case .bool(let b): String(b)
       }
     }
@@ -147,7 +157,7 @@ public struct ConfigFile: Equatable, Sendable {
   static func key(of line: String) -> String? {
     let trimmed = line.trimmingCharacters(in: .whitespaces)
     guard !trimmed.hasPrefix("#"), !trimmed.hasPrefix("["),
-      let eq = Config.assignment(in: trimmed)
+      let eq = Config.unquoted("=", in: trimmed)
     else { return nil }
     let key = trimmed[..<eq].trimmingCharacters(in: .whitespaces)
     return key.count >= 2 && key.hasPrefix("\"") && key.hasSuffix("\"")

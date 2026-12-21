@@ -27,13 +27,45 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
 {
   enum Layout { case list, listAndDetail, detail }
 
-  static let font = mono(13.5)
-  static let queryFont = mono(17.1)
-  static let metaFont = mono(11.25)
+  private(set) static var font: NSFont = mono(15)!
+  private(set) static var queryFont: NSFont = mono(19)!
+  private(set) static var metaFont: NSFont = mono(12.5)!
+  /// The `font` setting in use; empty for the default.
+  private(set) static var fontName = ""
 
-  /// The system monospace font (SF Mono).
-  static func mono(_ size: CGFloat) -> NSFont {
-    .monospacedSystemFont(ofSize: size, weight: .regular)
+  /// The font named `name`, a family like `JetBrains Mono` or a face like `Menlo-Bold`;
+  /// empty means the system monospace font (SF Mono). nil when no such font is installed.
+  /// Fonts other than the narrow Iosevka are made smaller, so about as many characters fit.
+  static func mono(_ size: CGFloat, name: String = "") -> NSFont? {
+    if name.isEmpty { return .monospacedSystemFont(ofSize: size * 0.9, weight: .regular) }
+    let scaled = name.lowercased().hasPrefix("iosevka") ? size : size * 0.9
+    return NSFont(name: name, size: scaled)
+      ?? NSFontManager.shared.font(withFamily: name, traits: [], weight: 5, size: scaled)
+  }
+
+  /// Uses the font `name` for all text, as `mono` finds it; false when it is not
+  /// installed, which leaves the default.
+  @discardableResult
+  func setFont(_ name: String) -> Bool {
+    let found = Self.mono(15, name: name) != nil
+    let name = found ? name : ""
+    guard name != Self.fontName else { return found }
+    Self.fontName = name
+    Self.font = Self.mono(15, name: name)!
+    Self.queryFont = Self.mono(19, name: name)!
+    Self.metaFont = Self.mono(12.5, name: name)!
+    for label in [prompt, field] { label.font = Self.queryFont }
+    for label in [emptyLabel, menuField] { label.font = Self.font }
+    detailMeta.font = Self.metaFont
+    styleHeading()
+    // Styled text keeps its old font until shown again; plain text takes the new one.
+    detailText.font = Self.font
+    let row = table.selectedRow
+    table.reloadData()
+    if rows.indices.contains(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
+    menuTable.reloadData()
+    layoutPanel()
+    return found
   }
 
   var onQuery: ((String) -> Void)?
@@ -228,22 +260,26 @@ final class Panel: NSPanel, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDa
   /// a search; nil brings the query line back. Earlier parts of the path are dim.
   var heading: String? {
     didSet {
-      let parts = heading?.components(separatedBy: " › ") ?? []
-      let text = NSMutableAttributedString()
-      for (i, part) in parts.enumerated() {
-        let last = i == parts.count - 1
-        text.append(
-          NSAttributedString(
-            string: last ? part : part + " › ",
-            attributes: [
-              .font: Self.queryFont,
-              .foregroundColor: last ? NSColor.labelColor : NSColor.secondaryLabelColor,
-            ]))
-      }
-      headingLabel.attributedStringValue = text
+      styleHeading()
       searching = false
       applyHeading()
     }
+  }
+
+  private func styleHeading() {
+    let parts = heading?.components(separatedBy: " › ") ?? []
+    let text = NSMutableAttributedString()
+    for (i, part) in parts.enumerated() {
+      let last = i == parts.count - 1
+      text.append(
+        NSAttributedString(
+          string: last ? part : part + " › ",
+          attributes: [
+            .font: Self.queryFont,
+            .foregroundColor: last ? NSColor.labelColor : NSColor.secondaryLabelColor,
+          ]))
+    }
+    headingLabel.attributedStringValue = text
   }
 
   /// The heading while browsing; while searching, the query line prompted by the heading.
@@ -1006,6 +1042,7 @@ private final class RowCell: NSTableCellView {
     self.iconColumn = iconColumn
     icon.image = iconColumn ? row.icon : nil
     icon.isHidden = !iconColumn
+    hint.font = Panel.font
     title.attributedStringValue = Self.title(row)
     setHint(row.hint)
   }
@@ -1015,8 +1052,6 @@ private final class RowCell: NSTableCellView {
     needsLayout = true
   }
 
-  private static let bold = NSFontManager.shared.convert(Panel.font, toHaveTrait: .boldFontMask)
-
   private static func title(_ row: PanelRow) -> NSAttributedString {
     let text = NSMutableAttributedString(
       string: row.title,
@@ -1024,6 +1059,7 @@ private final class RowCell: NSTableCellView {
         .font: Panel.font, .foregroundColor: row.dim ? NSColor.secondaryLabelColor : .labelColor,
       ])
     guard !row.matches.isEmpty else { return text }
+    let bold = NSFontManager.shared.convert(Panel.font, toHaveTrait: .boldFontMask)
     let matched = Set(row.matches)
     var offset = 0
     for (i, character) in row.title.enumerated() {

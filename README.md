@@ -9,14 +9,22 @@ keeps the Mac awake, just a text-only panel in SF Mono.
 
 ## Install
 
+Requires macOS 26, Xcode 26 and [just](https://github.com/casey/just).
+
 ```sh
+git clone https://github.com/xrzks/lx && cd lx
 just install
 ```
 
 This builds a release binary, wraps it in `~/Applications/lx.app` (ad-hoc
-signed) and starts it. Requires Xcode 26 or newer and macOS 26 or newer. To use
-⌘Space, turn off Spotlight's shortcut in System Settings → Keyboard → Keyboard
-Shortcuts → Spotlight.
+signed) and starts it. To use ⌘Space, turn off Spotlight's shortcut in System
+Settings → Keyboard → Keyboard Shortcuts → Spotlight. macOS asks for
+Accessibility the first time lx pastes, and Screen Recording for `ocr`. The
+panel uses the system monospace font, SF Mono; set `font` to use another.
+
+To cut a release, run `just release 0.2.0` on a clean tree. It runs
+`just check`, sets the version in `Info.plist`, bumps the build number, commits
+and tags `v0.2.0`. It doesn't push.
 
 ## Usage
 
@@ -30,10 +38,22 @@ Shortcuts → Spotlight.
 | ⌘1–9 | select the nth row; holding ⌘ shows the numbers          |
 | ↑ ↓  | move the selection; ↑ on an empty query recalls history  |
 
-Commands: `define`, `find`, `ai`, `translate`, `clipboard history`, `emoji`,
-`kill`, `timer`, `keep awake`, `ocr`, `lx settings`, `init config`, `quit lx`,
-your quicklinks and scripts. It also calculates and converts units and
-currencies. See [docs/behaviour.md](docs/behaviour.md) for details.
+Commands:
+
+- `define`: look up a word in Dictionary.app
+- `find`: search files with Spotlight
+- `ai`: ask DeepSeek, which can search the web
+- `translate`: translate text on-device
+- `clipboard history`: search and paste past clips (↵ to enable on first use)
+- `emoji`: emoji and symbols by name
+- `kill`: quit running apps, or whatever listens on a port
+- `timer`: countdown in the menu bar
+- `keep awake`: keep the Mac from sleeping
+- `ocr`: copy the text in a screen region
+- `lx settings`, `init config`, `quit lx`, plus your quicklinks and scripts
+
+Typing `2^10`, `5 km to mi` or `100 usd to chf` calculates or converts. See
+[docs/behaviour.md](docs/behaviour.md) for details.
 
 ## Options
 
@@ -41,23 +61,24 @@ Settings live in `~/.config/lx/config.toml` (or `$XDG_CONFIG_HOME/lx`). Edit
 them in the launcher with `lx settings`, which writes the file for you, or by
 hand. Problems show as the first launcher row.
 
-| Key                | Default         | Description                                 |
-| ------------------ | --------------- | ------------------------------------------- |
-| `launcher_hotkey`  | `"cmd+space"`   | hotkey for the launcher                     |
-| `history_size`     | `200`           | unpinned clipboard entries to keep          |
-| `launch_at_login`  | `true`          | start lx when you log in                    |
-| `icons`            | `true`          | show app icons in the launcher              |
-| `search_url`       | DuckDuckGo      | URL for "search the web", `""` turns it off |
-| `[quicklinks]`     | none            | `keyword = "url"` entries, see Examples     |
-| `[hotkeys]`        | none            | `"hotkey" = "app or command"` entries       |
-| `[panel_hotkeys]`  | none            | the same, but only while the panel is open  |
-| `[aliases]`        | none            | `keyword = "app or command"` entries        |
+| Key                 | Default       | Description                                 |
+| ------------------- | ------------- | ------------------------------------------- |
+| `launcher_hotkey`   | `"cmd+space"` | hotkey for the launcher                     |
+| `clipboard_history` | `false`       | save the last 500 unpinned clips locally    |
+| `launch_at_login`   | `true`        | start lx when you log in                    |
+| `icons`             | `true`        | show app icons in the launcher              |
+| `font`              | SF Mono       | font family for all text, like `"Menlo"`    |
+| `search_url`        | DuckDuckGo    | URL for "search the web", `""` turns it off |
+| `[quicklinks]`      | none          | `keyword = "url"` entries, see Examples     |
+| `[hotkeys]`         | none          | `"hotkey" = "app or command"` entries       |
+| `[panel_hotkeys]`   | none          | the same, but only while the panel is open  |
+| `[aliases]`         | none          | `keyword = "app or command"` entries        |
 
 ## Examples
 
 ```toml
 launcher_hotkey = "opt+space"
-history_size = 500
+clipboard_history = true
 icons = false
 search_url = "https://www.google.com/search?q={query}"
 
@@ -78,3 +99,19 @@ wiki = "https://en.wikipedia.org/wiki/Special:Search?search={query}"
 gt = "Ghostty"
 d = "define"
 ```
+
+## Privacy
+
+Clipboard history is off by default. Turning it off stops recording but keeps
+saved clips. In `clipboard history`, ⇧⌘⌫ asks before clearing all unpinned
+clips. ⌘⌫ deletes the selected clip immediately, even if pinned.
+
+Clipboard history and currency rates stay in `~/Library/Application Support/lx`.
+lx goes online only to fetch ECB exchange rates and for `ai`, which sends your
+questions and attached images to DeepSeek. `ai` needs `DEEPSEEK_API_KEY` in your
+login shell and is hidden without it.
+
+## Uninstall
+
+Quit lx (`quit lx`), then delete `~/Applications/lx.app`,
+`~/Library/Application Support/lx` and `~/.config/lx`.

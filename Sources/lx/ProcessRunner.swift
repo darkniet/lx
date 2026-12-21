@@ -9,7 +9,7 @@ enum ProcessRunner {
     var timedOut = false
   }
 
-  /// Runs `arguments` through `/usr/bin/env`, so a script's shebang works, with Homebrew's
+  /// Runs `arguments` through `/usr/bin/env` unless the path contains `=`, with Homebrew's
   /// and `~/.local/bin` added to PATH. Cancelling the calling task terminates the process.
   static func run(_ arguments: [String], timeout: Double = 10) async -> Result {
     let job = Job(arguments)
@@ -44,8 +44,8 @@ private final class Job: @unchecked Sendable {
   private var finished = false
 
   init(_ arguments: [String]) {
+    // env would interpret a script path containing "=" as an environment assignment.
     if let path = arguments.first, path.hasPrefix("/"), path.contains("=") {
-      // `env` would take a path like `a=b.sh` for a variable and run the next argument.
       process.executableURL = URL(fileURLWithPath: path)
       process.arguments = Array(arguments.dropFirst())
     } else {

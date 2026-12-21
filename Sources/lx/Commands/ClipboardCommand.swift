@@ -3,7 +3,7 @@ import LxCore
 
 /// `clipboard history`: search past clips with a preview beside them. ↵ pastes the
 /// entry into the frontmost app, ⌘↵ only copies it, ⌘P pins or unpins it, ⌘⌫ deletes it,
-/// ⇧⌘⌫ deletes every unpinned entry.
+/// ⇧⌘⌫ asks before deleting every unpinned entry.
 final class ClipboardCommand: ModeCommand {
   let id = "clipboard"
   let name = "clipboard history"
@@ -13,18 +13,31 @@ final class ClipboardCommand: ModeCommand {
   private(set) lazy var icon: NSImage? = Icon.symbol("doc.on.clipboard")
 
   private let store: ClipboardStore
+  private let watcher: ClipboardWatcher
+  private let enable: () -> Action
+  private var offeringEnable = false
   /// The entries behind the rows last returned by `output`.
   private var shown: [ClipEntry] = []
 
-  init(store: ClipboardStore) {
+  init(store: ClipboardStore, watcher: ClipboardWatcher, enable: @escaping () -> Action) {
     self.store = store
+    self.watcher = watcher
+    self.enable = enable
   }
 
   func output(for query: String) async -> Output {
-    shown = (try? store.search(query)) ?? []
-    guard !shown.isEmpty else {
-      let empty = (try? store.list().isEmpty) ?? true
-      return .text(empty ? "nothing copied yet" : "no match")
+    offeringEnable = false
+    do {
+      shown = try store.search(query)
+      if shown.isEmpty {
+        guard try store.list().isEmpty else { return .text("no match") }
+        guard !watcher.isEnabled else { return .text("nothing copied yet") }
+        offeringEnable = true
+        return .rows([PanelRow(title: "Press ↵ to enable clipboard history")])
+      }
+    } catch {
+      shown = []
+      return .text("could not read clipboard history: \(error)")
     }
     let now = Date()
     let rows = shown.map { entry in
@@ -36,15 +49,18 @@ final class ClipboardCommand: ModeCommand {
   }
 
   func submit(_ query: String, row: Int) -> Action {
-    guard let entry = entry(row) else { return .stay }
-    return .paste(ClipboardWatcher.objects(entry, store: store))
+    actions(query, row: row).first?.run() ?? .stay
   }
 
   func actions(_ query: String, row: Int) -> [CommandAction] {
+    if offeringEnable, row == 0, !watcher.isEnabled {
+      return [CommandAction(title: "enable clipboard history", key: .enter, run: enable)]
+    }
     guard let entry = entry(row) else { return [] }
     return [
       CommandAction(title: "paste", key: .enter) { [weak self] in
-        self?.submit(query, row: row) ?? .stay
+        guard let self else { return .stay }
+        return .paste(ClipboardWatcher.objects(entry, store: self.store))
       },
       CommandAction(title: "copy", key: .command("↵")) { [weak self] in
         guard let self else { return .stay }
@@ -58,11 +74,41 @@ final class ClipboardCommand: ModeCommand {
         try? self?.store.delete(id: entry.id)
         return .refresh
       },
-      CommandAction(title: "clear unpinned", key: .shiftCommand("⌫")) { [weak self] in
-        try? self?.store.clear()
-        return .refresh
+      CommandAction(title: "clear unpinned", key: .shiftCommand("⌫")) { [store] in
+        .enter(ClearUnpinned(store: store), query: "")
       },
     ]
+  }
+
+  private final class ClearUnpinned: ModeCommand {
+    let id = "clipboard-clear"
+    let name = "clear unpinned"
+    let heading: String? = "clipboard › clear all unpinned clips?"
+    let prompt = ""
+    let placeholder = ""
+    let icon: NSImage? = nil
+    private let store: ClipboardStore
+
+    init(store: ClipboardStore) {
+      self.store = store
+    }
+
+    func output(for query: String) async -> Output {
+      .rows([
+        PanelRow(title: "cancel", hint: "⎋"),
+        PanelRow(title: "clear all unpinned clips", hint: "cannot be undone"),
+      ])
+    }
+
+    func submit(_ query: String, row: Int) -> Action {
+      guard row == 1 else { return .back }
+      do {
+        try store.clear()
+        return .back
+      } catch {
+        return .show("could not clear clipboard history: \(error)")
+      }
+    }
   }
 
   private func entry(_ row: Int) -> ClipEntry? {

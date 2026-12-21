@@ -3,9 +3,11 @@ import Foundation
 /// User settings read from `config.toml`.
 public struct Config: Equatable, Sendable {
   public var launcherHotkey = "cmd+space"
-  public var historySize = 200
+  public var clipboardHistory = false
   public var launchAtLogin = true
   public var icons = true
+  /// The panel's font, a family like `JetBrains Mono` or a face name; empty for the default.
+  public var font = ""
   /// Where "search the web" goes, with `{query}`; empty turns the row off.
   public var searchURL = "https://duckduckgo.com/?q={query}"
   /// The `[quicklinks]` table, in file order.
@@ -32,14 +34,10 @@ public struct Config: Equatable, Sendable {
   /// Loads the file at `url`. A missing file yields the defaults; one that can't be read
   /// throws, like one that doesn't parse.
   public static func load(from url: URL) throws -> Config {
-    guard FileManager.default.fileExists(atPath: url.path) else { return Config() }
-    guard let text = try? String(contentsOf: url, encoding: .utf8) else {
-      throw ConfigError.unreadable(url.path)
-    }
-    return try parse(text)
+    try parse(ConfigFile.read(from: url))
   }
 
-  /// Parses the TOML subset lx uses: `key = "string" | integer | bool`, `#` comments, a
+  /// Parses the TOML subset lx uses: `key = "string" | bool`, `#` comments, a
   /// `[quicklinks]` table of `keyword = "url"`, `[hotkeys]` and `[panel_hotkeys]` tables of
   /// `"keys" = "target"` and an `[aliases]` table of `keyword = "target"`.
   public static func parse(_ text: String) throws -> Config {
@@ -47,9 +45,9 @@ public struct Config: Equatable, Sendable {
     var table: String?
     var seenTables: Set<String> = []
     var bound: [Hotkey: String] = [:]
-    // Split on "\n" alone, so a "\r\n" file counts lines as `ConfigFile` and editors do.
-    for (index, raw) in text.components(separatedBy: "\n").enumerated() {
-      let line = stripComment(raw).trimmingCharacters(in: .whitespacesAndNewlines)
+    for (index, raw) in ConfigFile(text).lines.enumerated() {
+      let end = unquoted("#", in: raw) ?? raw.endIndex
+      let line = raw[..<end].trimmingCharacters(in: .whitespaces)
       if line.isEmpty { continue }
       let lineNo = index + 1
       if line.hasPrefix("[") {
@@ -65,7 +63,7 @@ public struct Config: Equatable, Sendable {
         table = name
         continue
       }
-      guard let eq = assignment(in: line) else {
+      guard let eq = unquoted("=", in: line) else {
         throw ConfigError.syntax(line: lineNo, "expected key = value")
       }
       let key = line[..<eq].trimmingCharacters(in: .whitespaces)
@@ -131,13 +129,15 @@ public struct Config: Equatable, Sendable {
       }
       switch key {
       case "launcher_hotkey": config.launcherHotkey = try string(value, key, lineNo)
+      case "clipboard_history": config.clipboardHistory = try bool(value, key, lineNo)
       case "history_size":
+        // Accept old configs without treating a size as consent to record.
         guard let n = Int(value), n > 0 else {
           throw ConfigError.syntax(line: lineNo, "history_size must be a positive integer")
         }
-        config.historySize = n
       case "launch_at_login": config.launchAtLogin = try bool(value, key, lineNo)
       case "icons": config.icons = try bool(value, key, lineNo)
+      case "font": config.font = try string(value, key, lineNo).trimmingCharacters(in: .whitespaces)
       case "search_url":
         let url = try string(value, key, lineNo)
         guard url.isEmpty || Quicklink.expand(url, query: "") != nil else {
@@ -151,13 +151,12 @@ public struct Config: Equatable, Sendable {
     return config
   }
 
-  /// The `=` of a `key = value` line: the first one outside quotes, so a quoted key can
-  /// hold one, like `"cmd+="`.
-  static func assignment(in line: String) -> String.Index? {
+  /// A quoted key like `"cmd+="` or a URL can contain `=` and `#`.
+  static func unquoted(_ character: Character, in line: String) -> String.Index? {
     var quoted = false
     for (i, ch) in zip(line.indices, line) {
       if ch == "\"" { quoted.toggle() }
-      if ch == "=" && !quoted { return i }
+      if ch == character && !quoted { return i }
     }
     return nil
   }
@@ -180,16 +179,6 @@ public struct Config: Equatable, Sendable {
       throw ConfigError.syntax(line: line, "\(key) must be true or false")
     }
     return b
-  }
-
-  /// Drops a `#` comment that is not inside a quoted string.
-  private static func stripComment(_ line: String) -> String {
-    var quoted = false
-    for (i, ch) in zip(line.indices, line) {
-      if ch == "\"" { quoted.toggle() }
-      if ch == "#" && !quoted { return String(line[..<i]) }
-    }
-    return line
   }
 }
 
